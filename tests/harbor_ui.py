@@ -74,6 +74,12 @@ def main():
                      and not a.topic.winfo_manager() and not b.topic.winfo_manager(), "Topic clears in both windows")
                 a.send("PRIVMSG #harbor :hello from the desktop")
                 wait(lambda: "hello from the desktop" in b.transcript.get("1.0", "end"), "Desktop chat displayed")
+                link = "https://example.invalid/share/harbor-demo?name=notes%20draft.txt"
+                a.command(f"/msg SailorB Download: {link}")
+                wait(lambda: b.find("SailorA") is not None, "Share link opened a private conversation")
+                b.show(b.find("SailorA"))
+                wait(lambda: link in b.transcript.get("1.0", "end"), "Share link displayed unchanged in Harbor")
+                b.show(b.find("#harbor"))
                 a.command("/part #harbor")
                 wait(lambda: set(b.active.members) == {"sailorb"}, "PART removed the peer from the member list")
                 b.command("/part #harbor")
