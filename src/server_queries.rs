@@ -179,12 +179,7 @@ impl Query {
                 };
                 if self.local(reg, params.get(2).copied()) {
                     let names: Vec<_> = nicks.into_iter().map(ascii).collect();
-                    reg.server
-                        .shared
-                        .lock()
-                        .expect("server state poisoned")
-                        .hub
-                        .whowas(reg.id, &names, limit);
+                    reg.server.shared().hub.whowas(reg.id, &names, limit);
                 }
             }
         }

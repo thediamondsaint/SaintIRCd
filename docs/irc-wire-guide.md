@@ -33,6 +33,19 @@ See the [current interoperability profile](irc-interop.md) for `NOTICE`, `WHO`, 
 
 The first member of a new room gets operator status. IRCv3 clients that request `multi-prefix` see both roles (`@+Nick`) in `NAMES`, channel `WHO`, and the channel list in `WHOIS`; legacy clients see only `@Nick`. Operators can set bans (`+b`), a room key (`+k`), and a member limit (`+l`) alongside `+o`, `+v`, `+i`, `+m`, and `+t`. For example, `JOIN #Rust` can return `475` if the room has a key; retry with `JOIN #Rust <key>`. A successful join sends the usual JOIN and roster. See the [current interoperability profile](irc-interop.md#current-support-and-gaps); the historical examples below predate role prefixes.
 
+## Update: lifecycle hardening
+
+The accept loop now classifies transient failures (`Interrupted`, `WouldBlock`,
+per-connection aborts, and descriptor or buffer exhaustion) and retries with
+bounded backoff rather than returning from `main`; a failed session thread ends
+only that client. The shared-state lock is taken through a helper that recovers a
+poisoned mutex, counts the recovery, and logs a warning, so a panic inside one
+session cannot become a process abort through a second panic during unwinding; the
+writer thread's `join` result is reported as a session error instead of a panic.
+An outbound queue overflow closes that client and increments a counter. Parser
+policy is unchanged: a client-supplied prefix drops the whole line and a
+client-sent numeric is not a command.
+
 ## 0. How to read this guide
 
 Every behavioral statement is tagged with where it comes from, so a reader can tell a

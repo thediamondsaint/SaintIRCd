@@ -18,6 +18,18 @@ fn send(client: &mut BufReader<TcpStream>, frames: &str) {
     client.get_mut().write_all(frames.as_bytes()).unwrap();
 }
 
+/// Read frames until one contains `needle`, asserting it matched; the WHOIS and
+/// NAMES sequences are multi-frame, so tests drain them explicitly.
+fn drain_until(client: &mut BufReader<TcpStream>, needle: &str) -> String {
+    for _ in 0..16 {
+        let reply = line(client);
+        if reply.contains(needle) {
+            return reply;
+        }
+    }
+    panic!("no reply contained {needle:?}");
+}
+
 fn line(client: &mut BufReader<TcpStream>) -> String {
     let mut reply = String::new();
     client
@@ -361,6 +373,124 @@ fn unfinished_cap_registration_expires_even_after_traffic() {
     assert_eq!(line(&mut client), "PONG :test\r\n");
     assert_eq!(line(&mut client), "ERROR :Registration timeout\r\n");
     assert_eq!(client.read_line(&mut String::new()).unwrap(), 0);
+    worker.join().unwrap().unwrap();
+}
+
+/// Untrusted input must not be able to forge an origin, and byte-exact payloads
+/// must survive the relay unchanged.
+#[test]
+fn client_prefixes_and_numerics_are_ignored_and_bytes_are_preserved() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let server = saintircd::Server::default();
+    let open = |nick| {
+        let mut client = connect(&listener);
+        let (socket, _) = listener.accept().unwrap();
+        let state = server.clone();
+        let worker = thread::spawn(move || state.serve(socket));
+        send(
+            &mut client,
+            &format!("NICK {nick}\r\nUSER {nick} 0 * :Test User\r\n"),
+        );
+        assert!(line(&mut client).contains(&format!(" 001 {nick} ")));
+        greeting_tail(&mut client, nick);
+        (client, worker)
+    };
+    let (mut a, wa) = open("Spoof");
+    let (mut b, wb) = open("Target");
+
+    // A forged prefix is dropped outright, per the project's stated policy, and
+    // the session continues. The target's next reply must be its own PING echo,
+    // never a relayed message or an error about a ghost nickname.
+    send(
+        &mut a,
+        ":Evil!bad@example.invalid PRIVMSG Target :hello\r\nPING :forged\r\n",
+    );
+    assert_eq!(line(&mut a), "PONG :forged\r\n");
+    send(&mut b, "PING :no-relay\r\n");
+    assert_eq!(
+        line(&mut b),
+        "PONG :no-relay\r\n",
+        "the forged line must not reach the target"
+    );
+    send(&mut b, "WHOIS Evil\r\n");
+    assert!(line(&mut b).contains(" 401 Target Evil "));
+    // An unknown nickname is followed by the end-of-WHOIS marker.
+    assert!(line(&mut b).contains(" 318 Target Evil "));
+
+    // A client-originated numeric is not a command and changes nothing.
+    send(&mut a, "221 Spoof +i\r\nPING :numeric-ignored\r\n");
+    assert_eq!(line(&mut a), "PONG :numeric-ignored\r\n");
+    send(&mut b, "WHOIS Spoof\r\n");
+    assert!(
+        line(&mut b).contains(" 311 Target Spoof Spoof localhost * :Test User"),
+        "WHOIS must report the registered username, not a client-supplied mode"
+    );
+    drain_until(&mut b, " 318 Target Spoof ");
+
+    // Raw bytes, including non-UTF-8, must arrive byte-identical.
+    let payload = b"caf\xe9 \xff\xfe end".to_vec();
+    let mut frame = b"PRIVMSG Target :".to_vec();
+    frame.extend_from_slice(&payload);
+    frame.extend_from_slice(b"\r\n");
+    a.get_mut().write_all(&frame).unwrap();
+    let mut expected = b":Spoof!Spoof@localhost PRIVMSG Target :".to_vec();
+    expected.extend_from_slice(&payload);
+    expected.extend_from_slice(b"\r\n");
+    let mut received = vec![0u8; expected.len()];
+    std::io::Read::read_exact(&mut b, &mut received).unwrap();
+    assert_eq!(received, expected, "payload bytes must not be transcoded");
+
+    // NOTICE to a channel reaches members and is not answered with an error.
+    send(&mut a, "JOIN #N\r\n");
+    assert!(line(&mut a).contains(" JOIN #N"));
+    drain_until(&mut a, " 366 Spoof #N");
+    send(&mut b, "JOIN #n\r\n");
+    assert!(line(&mut a).contains(" JOIN #N"));
+    assert!(line(&mut b).contains(" JOIN #N"));
+    drain_until(&mut b, " 366 Target #N");
+    send(
+        &mut a,
+        "NOTICE #n :quiet word\r\nNOTICE nowhere :dropped\r\nPING :notice-done\r\n",
+    );
+    assert_eq!(
+        line(&mut b),
+        ":Spoof!Spoof@localhost NOTICE #N :quiet word\r\n"
+    );
+    assert_eq!(line(&mut a), "PONG :notice-done\r\n");
+
+    drop(a);
+    // Abrupt client teardown may surface as a socket error; what matters is the
+    // session thread does not panic.
+    assert!(wa.join().is_ok(), "session thread must not panic");
+    drop(b);
+    assert!(wb.join().is_ok(), "session thread must not panic");
+}
+
+/// `CAP LS` without a version must not implicitly enable `cap-notify`.
+#[test]
+fn cap_ls_without_a_version_does_not_enable_cap_notify() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let mut client = connect(&listener);
+    let (socket, _) = listener.accept().unwrap();
+    let worker = thread::spawn(move || saintircd::serve_connection(socket));
+    send(
+        &mut client,
+        "CAP LS\r\nNICK Legacy\r\nUSER legacy 0 * :Legacy Cap\r\nCAP REQ :cap-notify\r\nCAP LIST\r\nPING :cap-done\r\n",
+    );
+    assert_eq!(
+        line(&mut client),
+        ":saintircd.local CAP * LS :multi-prefix cap-notify\r\n"
+    );
+    assert_eq!(
+        line(&mut client),
+        ":saintircd.local CAP Legacy ACK :cap-notify\r\n"
+    );
+    assert_eq!(
+        line(&mut client),
+        ":saintircd.local CAP Legacy LIST :cap-notify\r\n"
+    );
+    assert_eq!(line(&mut client), "PONG :cap-done\r\n");
+    drop(client);
     worker.join().unwrap().unwrap();
 }
 

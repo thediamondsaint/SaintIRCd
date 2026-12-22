@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, MutexGuard,
     atomic::{AtomicU64, Ordering},
     mpsc::{SyncSender, sync_channel},
 };
@@ -26,6 +26,7 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
 struct Output {
     socket: Arc<TcpStream>,
     queue: SyncSender<Vec<u8>>,
+    overflow: Arc<AtomicU64>,
 }
 
 impl Output {
@@ -36,6 +37,14 @@ impl Output {
 
     fn offer_batch(&self, frames: Vec<u8>) {
         if self.queue.try_send(frames).is_err() {
+            // A peer that cannot keep up is dropped rather than allowed to
+            // stall others. Count it so the cause is visible in the log.
+            let count = self.overflow.fetch_add(1, Ordering::Relaxed) + 1;
+            let peer = self
+                .socket
+                .peer_addr()
+                .map_or_else(|_| "unknown".to_owned(), |address| address.to_string());
+            eprintln!("Closing {peer}: outbound queue exceeded (total {count})");
             let _ = self.socket.shutdown(Shutdown::Both);
         }
     }
@@ -191,7 +200,7 @@ impl Registration<'_> {
     fn reserve_nick(&mut self, nick: &str, old_prefix: Option<&str>) -> bool {
         let key = fold(nick);
         let old = self.nick.as_deref().map(fold);
-        let mut shared = self.server.shared.lock().expect("server state poisoned");
+        let mut shared = self.server.shared();
         if old.as_ref() != Some(&key) {
             if !shared.nicks.insert(key) {
                 return false;
@@ -210,7 +219,7 @@ impl Registration<'_> {
 
 impl Drop for Registration<'_> {
     fn drop(&mut self) {
-        let mut shared = self.server.shared.lock().expect("server state poisoned");
+        let mut shared = self.server.shared();
         if self.registered
             && let Some(prefix) = self.prefix()
         {
@@ -266,9 +275,31 @@ struct State {
     shared: Mutex<Shared>,
     started: SystemTime,
     uptime: Instant,
+    queue_depth: usize,
+    poison_recoveries: AtomicU64,
+    queue_overflows: Arc<AtomicU64>,
     registration_timeout: Duration,
     idle_timeout: Duration,
     pong_timeout: Duration,
+}
+
+impl State {
+    /// Take the shared-state lock, surviving a lock poisoned by an earlier
+    /// panic. Recovering keeps one bad session from ending the process through
+    /// a second panic during unwinding; the event is counted and logged.
+    fn shared(&self) -> MutexGuard<'_, Shared> {
+        match self.shared.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => {
+                let count = self.poison_recoveries.fetch_add(1, Ordering::Relaxed) + 1;
+                eprintln!(
+                    "Recovered shared state after a panic (total {count}); \
+                     room and nickname state may be inconsistent"
+                );
+                poisoned.into_inner()
+            }
+        }
+    }
 }
 
 impl Default for State {
@@ -278,6 +309,9 @@ impl Default for State {
             shared: Mutex::default(),
             started: SystemTime::now(),
             uptime: Instant::now(),
+            queue_depth: QUEUE_DEPTH,
+            poison_recoveries: AtomicU64::new(0),
+            queue_overflows: Arc::new(AtomicU64::new(0)),
             registration_timeout: Duration::from_secs(60),
             idle_timeout: Duration::from_secs(120),
             pong_timeout: Duration::from_secs(30),
@@ -306,6 +340,17 @@ impl Server {
         }))
     }
 
+    #[cfg(test)]
+    fn poison_recoveries(&self) -> u64 {
+        self.0.poison_recoveries.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    fn poison_shared_state(&self) {
+        let _guard = self.0.shared();
+        panic!("test-induced panic while holding shared state");
+    }
+
     pub fn serve(&self, stream: TcpStream) -> io::Result<()> {
         self.serve_stream(&stream)
     }
@@ -320,7 +365,7 @@ impl Server {
     fn serve_stream(&self, stream: &TcpStream) -> io::Result<()> {
         stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
         let socket = Arc::new(stream.try_clone()?);
-        let (queue, receiver) = sync_channel::<Vec<u8>>(QUEUE_DEPTH);
+        let (queue, receiver) = sync_channel::<Vec<u8>>(self.0.queue_depth);
         thread::scope(|scope| {
             let writer_socket = Arc::clone(&socket);
             let writer = thread::Builder::new().spawn_scoped(scope, move || {
@@ -333,8 +378,23 @@ impl Server {
                 }
                 Ok(())
             })?;
-            let result = serve(&self.0, stream, Output { socket, queue });
-            result.and(writer.join().expect("socket writer panicked"))
+            let result = serve(
+                &self.0,
+                stream,
+                Output {
+                    socket,
+                    queue,
+                    overflow: Arc::clone(&self.0.queue_overflows),
+                },
+            );
+            // A panicked writer thread is reported as a session error rather
+            // than propagated as a panic in the accept path.
+            match (result, writer.join()) {
+                (Err(error), _) => Err(error),
+                (Ok(()), Ok(Ok(()))) => Ok(()),
+                (Ok(()), Ok(Err(error))) => Err(error),
+                (Ok(()), Err(_)) => Err(io::Error::other("socket writer thread panicked")),
+            }
         })
     }
 }
@@ -565,7 +625,7 @@ fn serve(server: &State, stream: &TcpStream, out: Output) -> io::Result<()> {
             && !reg.cap_pending
             && let Some(prefix) = reg.prefix()
         {
-            let mut shared = server.shared.lock().expect("server state poisoned");
+            let mut shared = server.shared();
             shared.hub.add(
                 reg.id,
                 reg.target().to_owned(),
@@ -599,7 +659,7 @@ fn channel_list(parameter: &[u8]) -> Option<Vec<&str>> {
 }
 
 fn chat(reg: &Registration<'_>, prefix: &str, command: &[u8], params: &[&[u8]]) {
-    let mut shared = reg.server.shared.lock().expect("server state poisoned");
+    let mut shared = reg.server.shared();
     let hub = &mut shared.hub;
     if command.eq_ignore_ascii_case(b"KICK") {
         match params {
@@ -849,6 +909,126 @@ fn chat(reg: &Registration<'_>, prefix: &str, command: &[u8], params: &[&[u8]]) 
                 error(code, &format!("{target} :{text}"));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+    use std::io::Read;
+    use std::net::TcpListener;
+
+    fn pair() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        for stream in [&client, &server] {
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+        }
+        (client, server)
+    }
+
+    /// A panic inside one session while it holds shared state must not become a
+    /// process-wide abort through a second panic in `Drop` during unwinding.
+    #[test]
+    fn a_poisoned_lock_does_not_abort_the_server() {
+        let server = Server::default();
+        let victim = server.clone();
+        let panicked = thread::spawn(move || victim.poison_shared_state())
+            .join()
+            .is_err();
+        assert!(panicked, "the induced panic must unwind its thread");
+
+        // The lock is now poisoned. A real session must still register, and its
+        // `Registration` is dropped when the session ends, exercising the
+        // cleanup path that previously re-panicked.
+        let (mut client, socket) = pair();
+        client
+            .write_all(b"NICK Survivor\r\nUSER sailor 0 * :Still Here\r\n")
+            .unwrap();
+        let stream = socket.try_clone().unwrap();
+        let worker = thread::spawn(move || server.clone().serve(socket));
+        let mut reply = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            let mut buffer = [0u8; 256];
+            let read = client.read(&mut buffer).unwrap();
+            if read == 0 {
+                break;
+            }
+            reply.extend_from_slice(&buffer[..read]);
+            if reply.windows(4).any(|window| window == b" 001") {
+                break;
+            }
+        }
+        assert!(
+            String::from_utf8_lossy(&reply).contains(" 001 Survivor "),
+            "a poisoned lock must not stop new registration: {reply:?}"
+        );
+        client.shutdown(Shutdown::Both).unwrap();
+        // The point is that the session thread does not unwind: a panic there
+        // would surface as an `Err` from `join`. The inner `Result` may be an
+        // I/O error because the client has just gone away.
+        let outcome = worker.join().expect("session thread must not panic");
+        println!("session after a poisoned lock: {outcome:?}");
+        drop(stream);
+    }
+
+    #[test]
+    fn the_poisoned_lock_is_counted() {
+        let server = Server::default();
+        let victim = server.clone();
+        assert!(
+            thread::spawn(move || victim.poison_shared_state())
+                .join()
+                .is_err()
+        );
+        assert_eq!(
+            server.poison_recoveries(),
+            0,
+            "no lock taken since the panic"
+        );
+        // The next lock attempt recovers the poisoned state and counts it.
+        drop(server.0.shared());
+        assert_eq!(server.poison_recoveries(), 1, "recovery is counted once");
+        drop(server.0.shared());
+        assert_eq!(
+            server.poison_recoveries(),
+            2,
+            "state stays usable afterwards"
+        );
+    }
+
+    /// A full outbound queue must close that one client and count the event.
+    #[test]
+    fn a_full_outbound_queue_closes_the_client() {
+        let (mut client, _server_side) = pair();
+        let overflow = Arc::new(AtomicU64::new(0));
+        let (queue, _idle_receiver) = sync_channel::<Vec<u8>>(0);
+        let output = Output {
+            socket: Arc::new(_server_side),
+            queue,
+            overflow: Arc::clone(&overflow),
+        };
+
+        output.offer_batch(b"PING :test\r\n".to_vec());
+
+        assert_eq!(
+            overflow.load(Ordering::Relaxed),
+            1,
+            "the overflow is counted"
+        );
+        let mut buffer = [0u8; 1];
+        assert_eq!(
+            client.read(&mut buffer).unwrap(),
+            0,
+            "the peer must observe EOF instead of a stalled session"
+        );
     }
 }
 

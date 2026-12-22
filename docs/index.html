@@ -47,6 +47,7 @@ SaintIRCd listening on 127.0.0.1:6667
       <li><span class="state">Verified</span><div><strong>Channel moderation and access</strong><p>Operators can invite, grant voice, kick, and set ban masks, room keys, or member limits. Harbor shows the operator marker and updates both member lists on a kick; wire tests check why restricted joins are rejected.</p></div></li>
       <li><span class="state">Verified</span><div><strong>Mode error numerics</strong><p>An unknown channel mode replies <code>472</code> naming the channel, and a ban list at its 32-mask ceiling replies <code>478</code> with the <code>b</code> mode letter. Wire tests cover both.</p></div></li>
       <li><span class="state">Verified</span><div><strong>IRCv3 multi-prefix and local queries</strong><p>Opt-in clients can see operator and voice status together. TIME, INFO, ADMIN, LINKS, uptime STATS, and short nickname history are available on the local daemon.</p></div></li>
+      <li><span class="state">Verified</span><div><strong>Lifecycle hardening</strong><p>The accept loop retries transient failures with backoff instead of exiting, one crashed session no longer ends the process, and an overflowing client is closed and counted.</p></div></li>
       <li><span class="state">Verified</span><div><strong>Consistent write timeout</strong><p>The library's shared serve path applies the same 3-second socket write timeout the binary used, so any caller reaps a wedged peer. A unit test reads the option back from the served socket.</p></div></li>
     </ol>
   </div></section>
@@ -54,9 +55,9 @@ SaintIRCd listening on 127.0.0.1:6667
     <p class="overline">03 / Status</p><h2>Honest about where it stands.</h2>
     <p>Loopback only for now, and deliberately narrow. Every claim here is backed by an automated test that runs on Windows and Linux before anything is published.</p>
     <div class="cards">
-      <div class="card"><p class="overline">Proven</p><h3>Local chat end to end</h3><ul><li>Two desktop clients register, join, chat, and leave.</li><li>Channels, topics, member lists, invites, bans, keys, and limits.</li><li>16 automated tests pass on Windows and Ubuntu.</li></ul></div>
+      <div class="card"><p class="overline">Proven</p><h3>Local chat end to end</h3><ul><li>Two desktop clients register, join, chat, and leave.</li><li>Channels, topics, member lists, invites, bans, keys, and limits.</li><li>24 automated tests pass on Windows and Ubuntu.</li></ul></div>
       <div class="card"><p class="overline">Not yet</p><h3>Anything public</h3><ul><li>No TLS and no SASL, so do not send real credentials.</li><li>No public listener: the daemon binds <code>127.0.0.1</code>.</li><li>No federation, services, or message tags.</li></ul></div>
-      <div class="card"><p class="overline">Watch out</p><h3>Prototype edges</h3><ul><li>Room state is in memory and resets on restart.</li><li>Channel keys are access controls, not encryption.</li><li>An independent review is open on lifecycle hardening.</li></ul></div>
+      <div class="card"><p class="overline">Watch out</p><h3>Prototype edges</h3><ul><li>Room state is in memory and resets on restart.</li><li>Channel keys are access controls, not encryption.</li><li>Lifecycle hardening landed: transient accept failures and one crashed session no longer stop the daemon.</li></ul></div>
     </div>
   </div></section>
 </main>
