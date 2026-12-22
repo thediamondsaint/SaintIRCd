@@ -18,7 +18,9 @@ The server listens on `127.0.0.1:6667`. In Harbor IRC, choose **Connect**, enter
 
 The server supports legacy and IRCv3 CAP registration, including opt-in `multi-prefix` for `NAMES`, `WHO`, and `WHOIS`. `TIME`, `INFO`, `ADMIN`, `LINKS`, `STATS u`, and bounded in-memory `WHOWAS` work on the local server. `JOIN`, `PART`, `LIST`, `NAMES`, and message targets accept bounded comma-separated lists; `JOIN 0` leaves all rooms. Idle clients are probed with `PING`, and every accepted connection gets a 3-second socket write timeout from the shared serve path, so a wedged peer is reaped instead of stalling its writer thread. See the [protocol support checklist](docs/irc-interop.md#current-support-and-gaps) for exact coverage. No TLS, SASL, federation, or IRCv3 message tagging yet.
 
-**Listening options:** `saintircd [--bind ADDR] [--port PORT] [--max-clients N] [--allow-public]`. The default stays `127.0.0.1:6667`. A non-loopback bind is refused unless `--allow-public` is also passed, because this build has no TLS and traffic would be in the clear.
+**Listening options:** `saintircd [--bind ADDR] [--port PORT] [--max-clients N] [--max-per-address N] [--allow-public]`. The default stays `127.0.0.1:6667`. A non-loopback bind is refused unless `--allow-public` is also passed, because this build has no TLS and traffic would be in the clear.
+
+**Admission limits:** 32 sessions overall and 4 per source address by default, so one host cannot take every slot by opening connections in a loop. A refused connection is closed immediately, before a session thread starts, and the reason is logged.
 
 **Outbound limits:** a session that stops reading is closed once its outbound queue (64 batches) or its unacknowledged byte budget (1 MiB) is exceeded, with the reason logged and counted. The daemon also logs a counters line every 60 seconds while running.
 

@@ -33,6 +33,13 @@ See the [current interoperability profile](irc-interop.md) for `NOTICE`, `WHO`, 
 
 The first member of a new room gets operator status. IRCv3 clients that request `multi-prefix` see both roles (`@+Nick`) in `NAMES`, channel `WHO`, and the channel list in `WHOIS`; legacy clients see only `@Nick`. Operators can set bans (`+b`), a room key (`+k`), and a member limit (`+l`) alongside `+o`, `+v`, `+i`, `+m`, and `+t`. For example, `JOIN #Rust` can return `475` if the room has a key; retry with `JOIN #Rust <key>`. A successful join sends the usual JOIN and roster. See the [current interoperability profile](irc-interop.md#current-support-and-gaps); the historical examples below predate role prefixes.
 
+## Update: admission limits
+
+The listener accepts 32 sessions overall and 4 per source address by default,
+configurable with `--max-clients` and `--max-per-address`. A connection over
+either limit is closed before any session starts, so one host cannot occupy every
+slot by opening connections in a loop, and the refusal is logged with its reason.
+
 ## Update: rate limits and mode replies
 
 Each session gets a token bucket of 60 commands with a 20-per-second refill; past
