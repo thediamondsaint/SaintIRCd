@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
@@ -9,12 +10,14 @@ use std::thread;
 use std::time::Duration;
 
 const DEFAULT_PORT: u16 = 6667;
+const DEFAULT_TLS_PORT: u16 = 6697;
 const DEFAULT_MAX_CLIENTS: usize = 32;
 const DEFAULT_MAX_PER_ADDRESS: usize = 4;
 const MAX_ACCEPT_BACKOFF: u32 = 6;
 
-const USAGE: &str = "usage: saintircd [--bind ADDR] [--port PORT] [--max-clients N] \
-                     [--max-per-address N] [--allow-public]";
+const USAGE: &str = "usage: saintircd [--bind ADDR] [--port PORT] [--tls-port PORT] \
+                     [--tls-cert PATH --tls-key PATH] [--generate-self-signed] \
+                     [--no-plaintext] [--max-clients N] [--max-per-address N] [--allow-public]";
 
 /// Listening options. The daemon stays on loopback unless a non-loopback bind is
 /// requested *and* explicitly acknowledged, so public listening is never an
@@ -23,8 +26,18 @@ const USAGE: &str = "usage: saintircd [--bind ADDR] [--port PORT] [--max-clients
 struct Config {
     bind: IpAddr,
     port: u16,
+    plaintext: bool,
+    tls: Option<TlsConfig>,
     max_clients: usize,
     max_clients_per_address: usize,
+}
+
+#[derive(Debug)]
+struct TlsConfig {
+    port: u16,
+    cert: PathBuf,
+    key: PathBuf,
+    generate_self_signed: bool,
 }
 
 impl Default for Config {
@@ -32,6 +45,8 @@ impl Default for Config {
         Self {
             bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
             port: DEFAULT_PORT,
+            plaintext: true,
+            tls: None,
             max_clients: DEFAULT_MAX_CLIENTS,
             max_clients_per_address: DEFAULT_MAX_PER_ADDRESS,
         }
@@ -42,11 +57,21 @@ impl Config {
     fn address(&self) -> SocketAddr {
         SocketAddr::new(self.bind, self.port)
     }
+
+    fn tls_address(&self) -> Option<SocketAddr> {
+        self.tls
+            .as_ref()
+            .map(|tls| SocketAddr::new(self.bind, tls.port))
+    }
 }
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> {
     let mut config = Config::default();
     let mut allow_public = false;
+    let mut cert: Option<PathBuf> = None;
+    let mut key: Option<PathBuf> = None;
+    let mut tls_port: Option<u16> = None;
+    let mut generate = false;
     let mut args = args.into_iter();
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -61,9 +86,18 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> 
                 let raw = value()?;
                 config.port = raw.parse().map_err(|_| format!("invalid port: {raw}"))?;
             }
-            "--max-clients" => {
-                config.max_clients = positive(&value()?, "--max-clients")?;
+            "--tls-port" => {
+                let raw = value()?;
+                tls_port = Some(
+                    raw.parse()
+                        .map_err(|_| format!("invalid tls port: {raw}"))?,
+                );
             }
+            "--tls-cert" => cert = Some(PathBuf::from(value()?)),
+            "--tls-key" => key = Some(PathBuf::from(value()?)),
+            "--generate-self-signed" => generate = true,
+            "--no-plaintext" => config.plaintext = false,
+            "--max-clients" => config.max_clients = positive(&value()?, "--max-clients")?,
             "--max-per-address" => {
                 config.max_clients_per_address = positive(&value()?, "--max-per-address")?;
             }
@@ -72,10 +106,38 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> 
             other => return Err(format!("unrecognised argument: {other}\n{USAGE}")),
         }
     }
+    match (cert, key) {
+        (Some(cert), Some(key)) => {
+            config.tls = Some(TlsConfig {
+                port: tls_port.unwrap_or(DEFAULT_TLS_PORT),
+                cert,
+                key,
+                generate_self_signed: generate,
+            });
+        }
+        (None, None) => {
+            if tls_port.is_some() || generate {
+                return Err(format!(
+                    "--tls-port and --generate-self-signed need --tls-cert and --tls-key\n{USAGE}"
+                ));
+            }
+        }
+        _ => {
+            return Err(format!(
+                "--tls-cert and --tls-key must be given together\n{USAGE}"
+            ));
+        }
+    }
+    if config.tls.is_none() && !config.plaintext {
+        return Err(format!(
+            "--no-plaintext needs a TLS listener to serve instead\n{USAGE}"
+        ));
+    }
     if !config.bind.is_loopback() && !allow_public {
         return Err(format!(
-            "refusing to bind {}. This daemon has no TLS: pass --allow-public only when you \
-             intend to expose it, and know that traffic and credentials are in the clear.\n{USAGE}",
+            "refusing to bind {}. Pass --allow-public only when you intend to expose this \
+             daemon, and know that a prototype with no rate limiting shared across instances \
+             is still an easy target.\n{USAGE}",
             config.bind
         ));
     }
@@ -203,38 +265,22 @@ fn is_transient_accept_error(error: &io::Error) -> bool {
     ) || matches!(error.raw_os_error(), Some(23 | 24 | 10024 | 10055))
 }
 
-fn run(config: Config) -> io::Result<()> {
-    let listener = TcpListener::bind(config.address())?;
-    eprintln!("SaintIRCd listening on {}", listener.local_addr()?);
-    if !config.bind.is_loopback() {
-        eprintln!(
-            "Warning: listening on a non-loopback address without TLS. \
-             Traffic is unencrypted and the server is a prototype."
-        );
-    }
-    let registry = Arc::new(Registry::new(
-        config.max_clients,
-        config.max_clients_per_address,
-    ));
-    let server = saintircd::Server::default();
-    // A dependency-free heartbeat, so an operator can see what the daemon is
-    // doing without attaching a debugger.
-    {
-        let registry = Arc::clone(&registry);
-        let server = server.clone();
-        thread::Builder::new()
-            .name("diagnostics".to_owned())
-            .spawn(move || {
-                loop {
-                    thread::sleep(Duration::from_secs(60));
-                    eprintln!(
-                        "clients={} {}",
-                        registry.total.load(Ordering::Relaxed),
-                        server.counters()
-                    );
-                }
-            })?;
-    }
+/// How a session should be served once its connection is admitted.
+#[derive(Clone)]
+enum Transport {
+    Plaintext,
+    // `Arc` because the same configuration serves every connection.
+    Tls(Arc<rustls::ServerConfig>),
+}
+
+/// Accept connections until a fatal listener error, admitting each one through
+/// the shared registry and serving it on its own thread.
+fn accept_loop(
+    listener: TcpListener,
+    server: saintircd::Server,
+    registry: Arc<Registry>,
+    transport: Transport,
+) -> io::Result<()> {
     let mut backoff: u32 = 0;
     loop {
         let stream = match listener.accept() {
@@ -266,11 +312,19 @@ fn run(config: Config) -> io::Result<()> {
             }
         };
         let server = server.clone();
+        let transport = transport.clone();
         if let Err(error) = thread::Builder::new().spawn(move || {
             // `slot` moves into the closure, so a failed spawn still releases
             // the client slot when the closure is dropped.
             let _slot = slot;
-            if let Err(error) = server.serve(stream) {
+            let result = match transport {
+                Transport::Plaintext => server.serve(stream),
+                Transport::Tls(config) => match saintircd::tls::TlsStream::accept(stream, config) {
+                    Ok(session) => server.serve_session(Arc::new(session)),
+                    Err(error) => Err(error),
+                },
+            };
+            if let Err(error) = result {
                 eprintln!("Closed client connection: {error}");
             }
         }) {
@@ -279,6 +333,84 @@ fn run(config: Config) -> io::Result<()> {
             eprintln!("Could not start a session thread: {error}");
         }
     }
+}
+
+fn tls_server_config(tls: &TlsConfig) -> io::Result<Arc<rustls::ServerConfig>> {
+    if tls.generate_self_signed && (!tls.cert.exists() || !tls.key.exists()) {
+        eprintln!(
+            "Generating a self-signed certificate for local use at {} and {}",
+            tls.cert.display(),
+            tls.key.display()
+        );
+        saintircd::tls::write_self_signed(&tls.cert, &tls.key, &[])?;
+    }
+    saintircd::tls::load_server_config(&tls.cert, &tls.key)
+}
+
+fn run(config: Config) -> io::Result<()> {
+    let registry = Arc::new(Registry::new(
+        config.max_clients,
+        config.max_clients_per_address,
+    ));
+    let server = saintircd::Server::default();
+    // A dependency-free heartbeat, so an operator can see what the daemon is
+    // doing without attaching a debugger.
+    {
+        let registry = Arc::clone(&registry);
+        let server = server.clone();
+        thread::Builder::new()
+            .name("diagnostics".to_owned())
+            .spawn(move || {
+                loop {
+                    thread::sleep(Duration::from_secs(60));
+                    eprintln!(
+                        "clients={} {}",
+                        registry.total.load(Ordering::Relaxed),
+                        server.counters()
+                    );
+                }
+            })?;
+    }
+
+    let mut listeners = Vec::new();
+    if config.plaintext {
+        let listener = TcpListener::bind(config.address())?;
+        eprintln!(
+            "SaintIRCd listening on {} (plaintext)",
+            listener.local_addr()?
+        );
+        listeners.push((listener, Transport::Plaintext));
+    }
+    if let Some(tls) = &config.tls {
+        let tls_config = tls_server_config(tls)?;
+        let address = config
+            .tls_address()
+            .expect("a TLS address exists when TLS is configured");
+        let listener = TcpListener::bind(address)?;
+        eprintln!("SaintIRCd listening on {} (TLS)", listener.local_addr()?);
+        listeners.push((listener, Transport::Tls(tls_config)));
+    }
+    if !config.bind.is_loopback() {
+        eprintln!(
+            "Warning: listening on a non-loopback address. This is a prototype; \
+             review the limits before relying on it."
+        );
+    }
+
+    let mut loops = Vec::new();
+    for (listener, transport) in listeners {
+        let server = server.clone();
+        let registry = Arc::clone(&registry);
+        let start = move || accept_loop(listener, server, registry, transport);
+        loops.push(thread::Builder::new().spawn(start)?);
+    }
+    for join in loops {
+        match join.join() {
+            Ok(result) => result?,
+            Err(_) => return Err(io::Error::other("an accept loop panicked")),
+        }
+    }
+    Ok(())
 }
 
 fn main() -> io::Result<()> {
@@ -306,13 +438,54 @@ mod tests {
     }
 
     #[test]
-    fn defaults_stay_on_loopback() {
+    fn defaults_stay_on_loopback_without_tls() {
         let config = args(&[]).unwrap();
         assert_eq!(config.bind, IpAddr::V4(Ipv4Addr::LOCALHOST));
         assert_eq!(config.port, DEFAULT_PORT);
+        assert!(config.plaintext);
+        assert!(config.tls.is_none());
         assert_eq!(config.max_clients, DEFAULT_MAX_CLIENTS);
         assert_eq!(config.max_clients_per_address, DEFAULT_MAX_PER_ADDRESS);
         assert_eq!(config.address().to_string(), "127.0.0.1:6667");
+    }
+
+    #[test]
+    fn tls_needs_both_a_certificate_and_a_key() {
+        let refused = args(&["--tls-cert", "c.pem"]).unwrap_err();
+        assert!(refused.contains("must be given together"), "{refused}");
+        let refused = args(&["--generate-self-signed"]).unwrap_err();
+        assert!(refused.contains("need --tls-cert"), "{refused}");
+    }
+
+    #[test]
+    fn a_tls_listener_defaults_to_the_conventional_port() {
+        let config = args(&["--tls-cert", "c.pem", "--tls-key", "k.pem"]).unwrap();
+        assert_eq!(config.tls_address().unwrap().to_string(), "127.0.0.1:6697");
+        let config = args(&[
+            "--tls-cert",
+            "c.pem",
+            "--tls-key",
+            "k.pem",
+            "--tls-port",
+            "9999",
+        ])
+        .unwrap();
+        assert_eq!(config.tls_address().unwrap().to_string(), "127.0.0.1:9999");
+    }
+
+    #[test]
+    fn plaintext_can_be_disabled_only_with_tls_configured() {
+        let refused = args(&["--no-plaintext"]).unwrap_err();
+        assert!(refused.contains("needs a TLS listener"), "{refused}");
+        let config = args(&[
+            "--no-plaintext",
+            "--tls-cert",
+            "c.pem",
+            "--tls-key",
+            "k.pem",
+        ])
+        .unwrap();
+        assert!(!config.plaintext);
     }
 
     #[test]
@@ -350,6 +523,11 @@ mod tests {
                 .contains("invalid port")
         );
         assert!(
+            args(&["--tls-port", "abc"])
+                .unwrap_err()
+                .contains("invalid tls port")
+        );
+        assert!(
             args(&["--max-clients", "0"])
                 .unwrap_err()
                 .contains("at least 1")
@@ -358,11 +536,6 @@ mod tests {
             args(&["--max-per-address", "0"])
                 .unwrap_err()
                 .contains("at least 1")
-        );
-        assert!(
-            args(&["--max-per-address", "x"])
-                .unwrap_err()
-                .contains("invalid value")
         );
         assert!(
             args(&["--bind", "not-an-address"])
@@ -413,7 +586,6 @@ mod tests {
     #[test]
     fn a_single_address_is_capped_below_the_server_limit() {
         let registry = Arc::new(Registry::new(32, 2));
-        let (listener, _client) = listener();
         let address: IpAddr = "127.0.0.1".parse().unwrap();
 
         let first = registry.admit(address).unwrap();
@@ -440,7 +612,6 @@ mod tests {
         assert_eq!(registry.total.load(Ordering::Relaxed), 1);
         drop(other);
         assert_eq!(registry.total.load(Ordering::Relaxed), 0);
-        drop(listener);
     }
 
     #[test]

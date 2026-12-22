@@ -1,6 +1,6 @@
 use std::collections::HashSet;
-use std::io::{self, BufRead, BufReader, Write};
-use std::net::{Shutdown, TcpStream};
+use std::io::{self, BufRead, BufReader, Read};
+use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::sync::{
     Arc, Mutex, MutexGuard,
     atomic::{AtomicU64, AtomicUsize, Ordering},
@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 mod hub;
 mod protocol;
 mod server_queries;
+pub mod tls;
 use hub::Hub;
 use protocol::parse_client;
 
@@ -31,9 +32,65 @@ const FLOOD_BURST: f64 = 60.0;
 /// a session slot indefinitely.
 const FLOOD_REFILL_PER_SECOND: f64 = 20.0;
 
+/// The operations a session performs on its transport.
+///
+/// Plaintext TCP and TLS both implement this, so framing, registration, routing
+/// and the writer thread are identical for either transport.
+pub trait SessionIo: Send + Sync {
+    fn read(&self, buffer: &mut [u8]) -> io::Result<usize>;
+    fn write_all(&self, buffer: &[u8]) -> io::Result<()>;
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
+    fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
+    /// The configured write timeout, for diagnostics and tests.
+    fn write_timeout(&self) -> io::Result<Option<Duration>>;
+    /// Signal end of session to the peer. Errors are ignored: the session is
+    /// ending either way.
+    fn close(&self);
+    fn peer(&self) -> Option<SocketAddr>;
+}
+
+impl SessionIo for TcpStream {
+    fn read(&self, buffer: &mut [u8]) -> io::Result<usize> {
+        io::Read::read(&mut &*self, buffer)
+    }
+
+    fn write_all(&self, buffer: &[u8]) -> io::Result<()> {
+        io::Write::write_all(&mut &*self, buffer)
+    }
+
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        TcpStream::set_read_timeout(self, timeout)
+    }
+
+    fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        TcpStream::set_write_timeout(self, timeout)
+    }
+
+    fn write_timeout(&self) -> io::Result<Option<Duration>> {
+        TcpStream::write_timeout(self)
+    }
+
+    fn close(&self) {
+        let _ = self.shutdown(Shutdown::Both);
+    }
+
+    fn peer(&self) -> Option<SocketAddr> {
+        self.peer_addr().ok()
+    }
+}
+
+/// Adapts a borrowed session transport to `io::Read` for the framing reader.
+struct SessionReader<'a>(&'a dyn SessionIo);
+
+impl Read for SessionReader<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buffer)
+    }
+}
+
 #[derive(Clone)]
 struct Output {
-    socket: Arc<TcpStream>,
+    socket: Arc<dyn SessionIo>,
     queue: SyncSender<Vec<u8>>,
     overflow: Arc<AtomicU64>,
     queued_bytes: Arc<AtomicUsize>,
@@ -67,10 +124,10 @@ impl Output {
         let count = self.overflow.fetch_add(1, Ordering::Relaxed) + 1;
         let peer = self
             .socket
-            .peer_addr()
-            .map_or_else(|_| "unknown".to_owned(), |address| address.to_string());
+            .peer()
+            .map_or_else(|| "unknown".to_owned(), |address| address.to_string());
         eprintln!("Closing {peer}: {reason} (total {count})");
-        let _ = self.socket.shutdown(Shutdown::Both);
+        self.socket.close();
     }
 }
 
@@ -421,20 +478,20 @@ impl Server {
         panic!("test-induced panic while holding shared state");
     }
 
+    /// Serve one plaintext TCP connection.
     pub fn serve(&self, stream: TcpStream) -> io::Result<()> {
-        self.serve_stream(&stream)
+        self.serve_session(Arc::new(stream))
     }
 
-    /// Shared serve path for binaries and library callers alike. The write
-    /// timeout is applied here so every caller gets it, not just `main`.
+    /// Serve one connection over the given transport.
     ///
-    /// `TcpStream::try_clone` shares the same underlying socket, so the socket
-    /// option set on this handle also governs the writer thread's clone (probed
-    /// on Windows: a clone reports the timeout and a blocked write through it
-    /// returns `TimedOut` after the configured interval).
-    fn serve_stream(&self, stream: &TcpStream) -> io::Result<()> {
-        stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
-        let socket = Arc::new(stream.try_clone()?);
+    /// The write timeout is applied here so every caller gets it, not just
+    /// `main`. For plaintext TCP the transport shares the same underlying
+    /// socket as the accepted stream, so one timeout setting covers both the
+    /// reader and the writer thread (probed on Windows: a clone reports the
+    /// timeout and a blocked write through it returns `TimedOut`).
+    pub fn serve_session(&self, socket: Arc<dyn SessionIo>) -> io::Result<()> {
+        socket.set_write_timeout(Some(WRITE_TIMEOUT))?;
         let (queue, receiver) = sync_channel::<Vec<u8>>(self.0.queue_depth);
         // The byte budget is per session, not per server: one slow reader must
         // not consume another session's allowance.
@@ -443,23 +500,23 @@ impl Server {
             let writer_socket = Arc::clone(&socket);
             let writer_bytes = Arc::clone(&queued_bytes);
             let writer = thread::Builder::new().spawn_scoped(scope, move || {
-                let mut writer = &*writer_socket;
                 for frame in receiver {
                     // The bytes are accounted when queued and released once they
                     // have actually reached the socket.
                     writer_bytes.fetch_sub(frame.len(), Ordering::Relaxed);
-                    if let Err(error) = writer.write_all(&frame) {
-                        let _ = writer_socket.shutdown(Shutdown::Both);
+                    if let Err(error) = writer_socket.write_all(&frame) {
+                        writer_socket.close();
                         return Err(error);
                     }
                 }
                 Ok(())
             })?;
+            let session_socket = Arc::clone(&socket);
             let result = serve(
                 &self.0,
-                stream,
+                &*socket,
                 Output {
-                    socket,
+                    socket: session_socket,
                     queue,
                     overflow: Arc::clone(&self.0.queue_overflows),
                     queued_bytes: Arc::clone(&queued_bytes),
@@ -490,7 +547,7 @@ enum Frame {
 }
 
 fn read_frame(
-    reader: &mut BufReader<&TcpStream>,
+    reader: &mut BufReader<SessionReader<'_>>,
     line: &mut Vec<u8>,
     deadline: Instant,
 ) -> io::Result<Frame> {
@@ -502,6 +559,7 @@ fn read_frame(
         if reader.buffer().is_empty() {
             reader
                 .get_ref()
+                .0
                 .set_read_timeout(Some(remaining.max(Duration::from_millis(1))))?;
         }
         let bytes = match reader.fill_buf() {
@@ -542,8 +600,8 @@ fn read_frame(
     }
 }
 
-fn serve(server: &State, stream: &TcpStream, out: Output) -> io::Result<()> {
-    let mut reader = BufReader::with_capacity(MAX_LINE_BYTES, stream);
+fn serve(server: &State, stream: &dyn SessionIo, out: Output) -> io::Result<()> {
+    let mut reader = BufReader::with_capacity(MAX_LINE_BYTES, SessionReader(stream));
     let mut line = Vec::with_capacity(MAX_LINE_BYTES);
     let mut reg = Registration {
         server,
@@ -1011,7 +1069,6 @@ fn chat(reg: &Registration<'_>, prefix: &str, command: &[u8], params: &[&[u8]]) 
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
-    use std::io::Read;
     use std::net::TcpListener;
 
     fn pair() -> (TcpStream, TcpStream) {
@@ -1043,7 +1100,7 @@ mod lifecycle_tests {
         // The lock is now poisoned. A real session must still register, and its
         // `Registration` is dropped when the session ends, exercising the
         // cleanup path that previously re-panicked.
-        let (mut client, socket) = pair();
+        let (client, socket) = pair();
         client
             .write_all(b"NICK Survivor\r\nUSER sailor 0 * :Still Here\r\n")
             .unwrap();
@@ -1104,11 +1161,11 @@ mod lifecycle_tests {
     /// when the queue itself would have accepted it.
     #[test]
     fn an_oversized_backlog_closes_the_client() {
-        let (mut client, server_side) = pair();
+        let (client, server_side) = pair();
         let overflow = Arc::new(AtomicU64::new(0));
         let (queue, _idle_receiver) = sync_channel::<Vec<u8>>(8);
         let output = Output {
-            socket: Arc::new(server_side),
+            socket: Arc::new(server_side) as Arc<dyn SessionIo>,
             queue,
             overflow: Arc::clone(&overflow),
             queued_bytes: Arc::new(AtomicUsize::new(0)),
@@ -1130,11 +1187,11 @@ mod lifecycle_tests {
     /// A full outbound queue must close that one client and count the event.
     #[test]
     fn a_full_outbound_queue_closes_the_client() {
-        let (mut client, _server_side) = pair();
+        let (client, _server_side) = pair();
         let overflow = Arc::new(AtomicU64::new(0));
         let (queue, _idle_receiver) = sync_channel::<Vec<u8>>(0);
         let output = Output {
-            socket: Arc::new(_server_side),
+            socket: Arc::new(_server_side) as Arc<dyn SessionIo>,
             queue,
             overflow: Arc::clone(&overflow),
             queued_bytes: Arc::new(AtomicUsize::new(0)),
@@ -1175,22 +1232,23 @@ mod write_timeout_tests {
             .set_write_timeout(Some(Duration::from_secs(2)))
             .unwrap();
         let (socket, _) = listener.accept().unwrap();
+        // The transport handed to the session layer is the one that must be
+        // configured: a `TcpStream` clone reports its own cached value, while
+        // the kernel option the write actually observes is per socket.
+        let served: Arc<dyn SessionIo> = Arc::new(socket.try_clone().unwrap());
 
         thread::scope(|scope| {
-            let worker = scope.spawn(|| server.serve_stream(&socket));
+            let serving = Arc::clone(&served);
+            let worker = scope.spawn(|| server.serve_session(serving));
 
             // Synchronize on the ordinary PING reply so the shared serve path
-            // has configured the socket before we inspect it.
+            // has configured the transport before we inspect it.
             client.write_all(b"PING :sync\r\n").unwrap();
             let mut reply = [0u8; b"PONG :sync\r\n".len()];
             client.read_exact(&mut reply).unwrap();
             assert_eq!(&reply, b"PONG :sync\r\n");
 
-            let configured = socket.write_timeout().unwrap();
-            // try_clone shares the same socket, so the writer thread's clone is
-            // bounded by the same option. Probed on Windows: writes through a
-            // clone of a timeout-configured socket return TimedOut.
-            let clone_timeout = socket.try_clone().unwrap().write_timeout().unwrap();
+            let configured = served.write_timeout().unwrap();
 
             // Tear the session down before asserting so a failing check can
             // never leak the worker.
@@ -1198,7 +1256,6 @@ mod write_timeout_tests {
             worker.join().unwrap().unwrap();
 
             assert_eq!(configured, Some(WRITE_TIMEOUT));
-            assert_eq!(clone_timeout, Some(WRITE_TIMEOUT));
         });
     }
 }

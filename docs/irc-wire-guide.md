@@ -33,6 +33,18 @@ See the [current interoperability profile](irc-interop.md) for `NOTICE`, `WHO`, 
 
 The first member of a new room gets operator status. IRCv3 clients that request `multi-prefix` see both roles (`@+Nick`) in `NAMES`, channel `WHO`, and the channel list in `WHOIS`; legacy clients see only `@Nick`. Operators can set bans (`+b`), a room key (`+k`), and a member limit (`+l`) alongside `+o`, `+v`, `+i`, `+m`, and `+t`. For example, `JOIN #Rust` can return `475` if the room has a key; retry with `JOIN #Rust <key>`. A successful join sends the usual JOIN and roster. See the [current interoperability profile](irc-interop.md#current-support-and-gaps); the historical examples below predate role prefixes.
 
+## Update: TLS
+
+A second listener speaks TLS on port 6697 when `--tls-cert` and `--tls-key` are
+given. It negotiates TLS 1.3, and the session protocol above is identical once the
+transport is established: framing, registration, welcome numerics, channels and
+keepalive are unchanged, and the per-session limits apply the same way. No IRC
+message is sent in the clear on that port, and a plaintext client is refused
+because its first bytes are not a ClientHello. `--generate-self-signed` writes a
+certificate for local testing; it is not trusted by clients, so a public listener
+needs a real one. `rustls` with the `ring` provider supplies this, so no OpenSSL
+build dependency is introduced.
+
 ## Update: admission limits
 
 The listener accepts 32 sessions overall and 4 per source address by default,

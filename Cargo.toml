@@ -4,3 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+rcgen = "0.14.12"
+rustls = { version = "0.23.49", default-features = false, features = ["std", "ring", "tls12", "logging"] }
+rustls-pemfile = "2.2.0"
+
+[dev-dependencies]
+rustls = { version = "0.23.49", default-features = false, features = ["std", "ring", "tls12", "logging"] }
