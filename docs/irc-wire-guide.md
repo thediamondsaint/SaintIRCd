@@ -33,6 +33,15 @@ See the [current interoperability profile](irc-interop.md) for `NOTICE`, `WHO`, 
 
 The first member of a new room gets operator status. IRCv3 clients that request `multi-prefix` see both roles (`@+Nick`) in `NAMES`, channel `WHO`, and the channel list in `WHOIS`; legacy clients see only `@Nick`. Operators can set bans (`+b`), a room key (`+k`), and a member limit (`+l`) alongside `+o`, `+v`, `+i`, `+m`, and `+t`. For example, `JOIN #Rust` can return `475` if the room has a key; retry with `JOIN #Rust <key>`. A successful join sends the usual JOIN and roster. See the [current interoperability profile](irc-interop.md#current-support-and-gaps); the historical examples below predate role prefixes.
 
+## Update: the greeting shows the mascot
+
+Registration now ends with a real message of the day instead of `422`: `375`
+opens it, `372` carries each line, and `376` closes it. The default body is the
+halo daemon in ASCII plus a short command card, so a client that connects sees
+the mascot before typing anything. `--motd FILE` replaces it and `--no-motd`
+restores the bare `422`. The daemon prints the same art on its own start screen,
+along with the listening addresses and the limits in force.
+
 ## Update: TLS
 
 A second listener speaks TLS on port 6697 when `--tls-cert` and `--tls-key` are

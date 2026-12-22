@@ -8,15 +8,56 @@ A small, single-server IRC daemon written from scratch in Rust. The current buil
 
 [Project site](https://thediamondsaint.github.io/SaintIRCd/) · [Illustrated wire guide](https://thediamondsaint.github.io/SaintIRCd/wire-guide.html) · [Build roadmap](#build-order)
 
-## Run locally
+## Download for Windows
+
+Grab `saintircd-0.1.0-windows-x86_64.zip` from the [latest release](https://github.com/thediamondsaint/SaintIRCd/releases/latest), unpack it, and run it in a terminal:
 
 ```sh
-cargo run --offline
+saintircd.exe
 ```
+
+The halo daemon appears on the start screen, followed by the listening address and the limits in force:
+
+```
+.-"""""-.
+                 .-'  .---.  '-.
+                /     /   \     \
+               |     | o o |     |
+               |     |  ^  |     |
+                \     \ '-' /     /
+                 '-._  '---'  _.-'
+                     '-.....-'
+
+    ____    _    ___ _   _ _____ ___ ____   ____ ____
+   / ___|  / \  |_ _| \ | |_   _|_ _|  _ \ / ___|  _ \
+   \___ \ / _ \  | ||  \| | | |  | || |_) | |   | | | |
+    ___) / ___ \ | || |\  | | |  | ||  _ <| |___| |_| |
+   |____/_/   \_\___|_| \_| |_| |___|_| \_\\____|____/
+
+   a small single-server IRC daemon
+  version    SaintIRCd-0.1.0  (release build)
+  plaintext  127.0.0.1:6667
+  limits     32 clients, 4 per address
+  stop       press Ctrl+C
+
+SaintIRCd listening on 127.0.0.1:6667 (plaintext)
+```
+
+The same daemon greets every client that connects, as the message of the day: `375`/`372`/`376` carrying the art and a short command card. `--motd FILE` serves your own greeting instead, `--no-motd` answers `422`. `--version` prints the banner and `--help` lists every option.
+
+`SHA256SUMS.txt` accompanies the download. The build is a single executable with no runtime dependency beyond Windows itself.
+
+## Run from source
+
+```sh
+cargo run --locked            # plaintext on 127.0.0.1:6667
+cargo run --locked -- --tls-cert cert.pem --tls-key key.pem --generate-self-signed
+```
+
 
 The server listens on `127.0.0.1:6667`. In Harbor IRC, choose **Connect**, enter that address and port, and **turn off TLS**. Connect with two different nicknames, join the same `#channel` directly or through **Browse channels**, and try channel and private messages or `/part`. The browser shows live rooms, member counts, and topics. Channel members can use `/quote TOPIC #channel :Welcome aboard` to set a topic or `/quote TOPIC #channel :` to clear it.
 
-Harbor connects over TLS too: point it at the TLS port with **TLS on** once its certificate is trusted, or keep TLS off for the plaintext listener. The server supports legacy and IRCv3 CAP registration, including opt-in `multi-prefix` for `NAMES`, `WHO`, and `WHOIS`. `TIME`, `INFO`, `ADMIN`, `LINKS`, `STATS u`, and bounded in-memory `WHOWAS` work on the local server. `JOIN`, `PART`, `LIST`, `NAMES`, and message targets accept bounded comma-separated lists; `JOIN 0` leaves all rooms. Idle clients are probed with `PING`, and every accepted connection gets a 3-second socket write timeout from the shared serve path, so a wedged peer is reaped instead of stalling its writer thread. See the [protocol support checklist](docs/irc-interop.md#current-support-and-gaps) for exact coverage. No TLS, SASL, federation, or IRCv3 message tagging yet.
+Harbor connects over TLS too: point it at the TLS port with **TLS on** once its certificate is trusted, or keep TLS off for the plaintext listener. The server supports legacy and IRCv3 CAP registration, including opt-in `multi-prefix` for `NAMES`, `WHO`, and `WHOIS`. `TIME`, `INFO`, `ADMIN`, `LINKS`, `STATS u`, and bounded in-memory `WHOWAS` work on the local server. `JOIN`, `PART`, `LIST`, `NAMES`, and message targets accept bounded comma-separated lists; `JOIN 0` leaves all rooms. Idle clients are probed with `PING`, and every accepted connection gets a 3-second socket write timeout from the shared serve path, so a wedged peer is reaped instead of stalling its writer thread. TLS is available on a second listener. See the [protocol support checklist](docs/irc-interop.md#current-support-and-gaps) for exact coverage. No SASL, federation, persistence, or IRCv3 message tagging yet.
 
 **TLS:** `--tls-cert PATH --tls-key PATH` opens a TLS listener (default port `6697`) alongside plaintext. Add `--generate-self-signed` and the daemon writes a certificate for `localhost` and `127.0.0.1` if the files are missing, which is enough for a loopback test with a client that trusts it. Add `--no-plaintext` to serve only TLS. The transport is `rustls` with the `ring` provider, so no OpenSSL is needed; that makes TLS the project's only non-standard dependency, and it is used for nothing else.
 
