@@ -5,7 +5,6 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 use std::thread;
-use std::time::Duration;
 
 const MAX_CLIENTS: usize = 32;
 
@@ -34,10 +33,7 @@ fn main() -> io::Result<()> {
         let server = server.clone();
         thread::Builder::new().spawn(move || {
             let _slot = slot;
-            if let Err(error) = stream
-                .set_write_timeout(Some(Duration::from_secs(3)))
-                .and_then(|()| server.serve(stream))
-            {
+            if let Err(error) = server.serve(stream) {
                 eprintln!("Closed client connection: {error}");
             }
         })?;

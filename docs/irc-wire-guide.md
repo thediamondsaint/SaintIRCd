@@ -427,7 +427,7 @@ Ordering guarantees [code]:
 | Bounded queue with drop-and-disconnect [code] | A stalled or dead reader can never block peers or the accept loop | A legitimate burst (e.g. a fresh `LIST` on a large snapshot) can overflow and disconnect |
 | Whole `LIST`/`NAMES` batch enqueued once [code] | Ordering is atomic; no interleaving with other frames | The batch either fits or the client is dropped |
 | Thread per connection, fixed `MAX_CLIENTS = 32` [code] | Simple concurrency, no async runtime, easy to reason about | 32 clients is a hard ceiling; rejected sockets are closed instantly |
-| 3-second socket **write** timeout (`src/main.rs`) [code] | A wedged peer is reaped | A peer on a slow link within 3 s of backlog loses the connection |
+| 3-second socket **write** timeout via the shared serve path (`src/lib.rs`) [code] | A wedged peer is reaped for any caller, library or binary | A peer on a slow link within 3 s of backlog loses the connection |
 
 `Output::offer`'s `debug_assert!` means oversize frames are caught in debug builds; in
 release, the per-feature guards in §1.3 keep them from being generated [code]. The

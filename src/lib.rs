@@ -19,6 +19,8 @@ const MAX_LINE_BYTES: usize = 512;
 const SERVER: &str = "saintircd.local";
 const VERSION: &str = concat!("SaintIRCd-", env!("CARGO_PKG_VERSION"));
 const QUEUE_DEPTH: usize = 64;
+/// Default socket write timeout applied to every served connection.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Clone)]
 struct Output {
@@ -305,6 +307,18 @@ impl Server {
     }
 
     pub fn serve(&self, stream: TcpStream) -> io::Result<()> {
+        self.serve_stream(&stream)
+    }
+
+    /// Shared serve path for binaries and library callers alike. The write
+    /// timeout is applied here so every caller gets it, not just `main`.
+    ///
+    /// `TcpStream::try_clone` shares the same underlying socket, so the socket
+    /// option set on this handle also governs the writer thread's clone (probed
+    /// on Windows: a clone reports the timeout and a blocked write through it
+    /// returns `TimedOut` after the configured interval).
+    fn serve_stream(&self, stream: &TcpStream) -> io::Result<()> {
+        stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
         let socket = Arc::new(stream.try_clone()?);
         let (queue, receiver) = sync_channel::<Vec<u8>>(QUEUE_DEPTH);
         thread::scope(|scope| {
@@ -337,7 +351,7 @@ enum Frame {
 }
 
 fn read_frame(
-    reader: &mut BufReader<TcpStream>,
+    reader: &mut BufReader<&TcpStream>,
     line: &mut Vec<u8>,
     deadline: Instant,
 ) -> io::Result<Frame> {
@@ -389,7 +403,7 @@ fn read_frame(
     }
 }
 
-fn serve(server: &State, stream: TcpStream, out: Output) -> io::Result<()> {
+fn serve(server: &State, stream: &TcpStream, out: Output) -> io::Result<()> {
     let mut reader = BufReader::with_capacity(MAX_LINE_BYTES, stream);
     let mut line = Vec::with_capacity(MAX_LINE_BYTES);
     let mut reg = Registration {
@@ -835,5 +849,51 @@ fn chat(reg: &Registration<'_>, prefix: &str, command: &[u8], params: &[&[u8]]) 
                 error(code, &format!("{target} :{text}"));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod write_timeout_tests {
+    use super::*;
+    use std::io::Read;
+    use std::net::TcpListener;
+
+    #[test]
+    fn shared_serve_path_applies_the_default_write_timeout() {
+        let server = Server::default();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        client
+            .set_write_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let (socket, _) = listener.accept().unwrap();
+
+        thread::scope(|scope| {
+            let worker = scope.spawn(|| server.serve_stream(&socket));
+
+            // Synchronize on the ordinary PING reply so the shared serve path
+            // has configured the socket before we inspect it.
+            client.write_all(b"PING :sync\r\n").unwrap();
+            let mut reply = [0u8; b"PONG :sync\r\n".len()];
+            client.read_exact(&mut reply).unwrap();
+            assert_eq!(&reply, b"PONG :sync\r\n");
+
+            let configured = socket.write_timeout().unwrap();
+            // try_clone shares the same socket, so the writer thread's clone is
+            // bounded by the same option. Probed on Windows: writes through a
+            // clone of a timeout-configured socket return TimedOut.
+            let clone_timeout = socket.try_clone().unwrap().write_timeout().unwrap();
+
+            // Tear the session down before asserting so a failing check can
+            // never leak the worker.
+            drop(client);
+            worker.join().unwrap().unwrap();
+
+            assert_eq!(configured, Some(WRITE_TIMEOUT));
+            assert_eq!(clone_timeout, Some(WRITE_TIMEOUT));
+        });
     }
 }

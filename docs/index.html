@@ -26,7 +26,7 @@ figure{margin:0;position:relative;border:1px solid var(--edge);background-color:
     <figure><img src="assets/halo-daemon.svg" width="384" height="364" alt="A grinning rust-orange daemon with horns, a pointed tail and a golden halo"><figcaption>FIELD GUIDE / THE HALO DAEMON</figcaption></figure>
   </div>
   <section class="section" id="wire"><div class="wrap split">
-    <div><p class="overline">01 / On the wire</p><h2>It talks.</h2><p>Two Harbor IRC connections registered, joined a room, and exchanged channel and private messages over <code>127.0.0.1:6667</code>. The daemon still runs locally, without TLS.</p><p>Rust tests check split commands, the 512-byte line limit, nickname collisions, and the chat flow.</p></div>
+    <div><p class="overline">01 / On the wire</p><h2>It talks.</h2><p>Two Harbor IRC connections registered, joined a room, and exchanged channel and private messages over <code>127.0.0.1:6667</code>. The daemon still runs locally, without TLS.</p><p>Rust tests check split commands, the 512-byte line limit, nickname collisions, the chat flow, and the socket write timeout.</p></div>
     <div class="terminal"><div>LOCAL SESSION · EXAMPLE EXCHANGE</div><pre><code>$ cargo run --offline
 SaintIRCd listening on 127.0.0.1:6667
 
@@ -46,6 +46,7 @@ SaintIRCd listening on 127.0.0.1:6667
       <li><span class="state">Verified</span><div><strong>Channel moderation and access</strong><p>Operators can invite, grant voice, kick, and set ban masks, room keys, or member limits. Harbor shows the operator marker and updates both member lists on a kick; wire tests check why restricted joins are rejected.</p></div></li>
       <li><span class="state">Verified</span><div><strong>Mode error numerics</strong><p>An unknown channel mode replies <code>472</code> naming the channel, and a ban list at its 32-mask ceiling replies <code>478</code> with the <code>b</code> mode letter. Wire tests cover both.</p></div></li>
       <li><span class="state">Verified</span><div><strong>IRCv3 multi-prefix and local queries</strong><p>Opt-in clients can see operator and voice status together. TIME, INFO, ADMIN, LINKS, uptime STATS, and short nickname history are available on the local daemon.</p></div></li>
+      <li><span class="state">Verified</span><div><strong>Consistent write timeout</strong><p>The library's shared serve path applies the same 3-second socket write timeout the binary used, so any caller reaps a wedged peer. A unit test reads the option back from the served socket.</p></div></li>
     </ol>
   </div></section>
 </main>
