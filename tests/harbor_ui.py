@@ -55,17 +55,23 @@ def main():
 
                 a.command("/join #harbor")
                 wait(lambda: a.active.name == "#harbor", "First client joined #harbor")
+                a.command("/quote TOPIC #harbor :Welcome aboard")
+                wait(lambda: a.topic.cget("text") == "Welcome aboard", "Topic displayed for setter")
                 b.browse_channels()
                 browser = b.channel_browser
                 table = browser.listing
                 wait(lambda: not browser.requesting and bool(table.get_children()), "Channel browser populated")
                 row, = table.get_children()
                 name, users, topic = table.item(row, "values")
-                assert (name, str(users), topic) == ("#harbor", "1", "")
+                assert (name, str(users), topic) == ("#harbor", "1", "Welcome aboard")
                 table.selection_set(row)
                 browser.join_selected()
                 wait(lambda: b.active.name == "#harbor" and set(b.active.members) == {"sailora", "sailorb"},
                      "Joined from browser; both members visible")
+                wait(lambda: b.topic.cget("text") == "Welcome aboard", "Topic displayed on join")
+                b.command("/quote TOPIC #harbor :")
+                wait(lambda: not a.active.topic and not b.active.topic
+                     and not a.topic.winfo_manager() and not b.topic.winfo_manager(), "Topic clears in both windows")
                 a.send("PRIVMSG #harbor :hello from the desktop")
                 wait(lambda: "hello from the desktop" in b.transcript.get("1.0", "end"), "Desktop chat displayed")
                 a.command("/part #harbor")

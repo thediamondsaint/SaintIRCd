@@ -14,7 +14,7 @@ A small, single-server IRC daemon written from scratch in Rust. The current buil
 cargo run --offline
 ```
 
-The server listens on `127.0.0.1:6667`. In Harbor IRC, choose **Connect**, enter that address and port, and **turn off TLS**. Connect with two different nicknames, join the same `#channel` directly or through **Browse channels**, and try channel and private messages or `/part`. The browser shows live rooms and member counts; topics, the full modern greeting, and TLS are not implemented yet.
+The server listens on `127.0.0.1:6667`. In Harbor IRC, choose **Connect**, enter that address and port, and **turn off TLS**. Connect with two different nicknames, join the same `#channel` directly or through **Browse channels**, and try channel and private messages or `/part`. The browser shows live rooms, member counts, and topics. Channel members can use `/quote TOPIC #channel :Welcome aboard` to set a topic or `/quote TOPIC #channel :` to clear it. The full modern greeting and TLS are not implemented yet.
 
 ```sh
 cargo test --offline

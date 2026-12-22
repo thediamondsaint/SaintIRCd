@@ -16,28 +16,56 @@ struct Peer {
 struct Room {
     name: String,
     members: BTreeSet<u64>,
+    topic: Vec<u8>,
 }
+
+// Leave room for the longest channel name, sender prefix, and numeric fields.
+const MAX_TOPIC_BYTES: usize = 350;
 
 impl Hub {
     pub(crate) fn list(&self, id: u64) {
         let peer = &self.peers[&id];
         let nick = &peer.nick;
-        let mut frames = format!(":{SERVER} 321 {nick} Channel :Users Name\r\n");
+        let mut frames = format!(":{SERVER} 321 {nick} Channel :Users Name\r\n").into_bytes();
         let mut rooms: Vec<_> = self.rooms.values().collect();
         rooms.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         for room in rooms {
-            use std::fmt::Write;
-            write!(
-                frames,
-                ":{SERVER} 322 {nick} {} {} :\r\n",
-                room.name,
-                room.members.len()
-            )
-            .expect("writing to String");
+            frames.extend(trailing(
+                format!(
+                    ":{SERVER} 322 {nick} {} {} :",
+                    room.name,
+                    room.members.len()
+                ),
+                &room.topic,
+            ));
         }
-        frames.push_str(&format!(":{SERVER} 323 {nick} :End of LIST\r\n"));
+        frames.extend_from_slice(format!(":{SERVER} 323 {nick} :End of LIST\r\n").as_bytes());
         // The listener and per-client channel caps bound the snapshot size.
-        peer.out.offer_batch(frames.into_bytes());
+        peer.out.offer_batch(frames);
+    }
+
+    pub(crate) fn topic(
+        &mut self,
+        id: u64,
+        prefix: &str,
+        name: &str,
+        text: Option<&[u8]>,
+    ) -> Result<(), u16> {
+        let room = self.rooms.get_mut(&fold(name)).ok_or(403_u16)?;
+        let peer = &self.peers[&id];
+        match text {
+            Some(_) if !room.members.contains(&id) => return Err(442),
+            Some(text) if text.len() > MAX_TOPIC_BYTES => return Err(417),
+            Some(text) => {
+                room.topic = text.to_vec();
+                let frame = trailing(format!(":{prefix} TOPIC {} :", room.name), text);
+                for member in &room.members {
+                    self.peers[member].out.offer(&frame);
+                }
+            }
+            None => peer.out.offer(&topic_reply(&peer.nick, room)),
+        }
+        Ok(())
     }
 
     pub(crate) fn part(
@@ -109,6 +137,7 @@ impl Hub {
         let room = self.rooms.entry(key).or_insert_with(|| Room {
             name: name.to_owned(),
             members: BTreeSet::new(),
+            topic: Vec::new(),
         });
         room.members.insert(id);
         let room = &*room;
@@ -117,6 +146,9 @@ impl Hub {
             self.peers[recipient].out.offer(msg.as_bytes());
         }
         let peer = &self.peers[&id];
+        if !room.topic.is_empty() {
+            peer.out.offer(&topic_reply(&peer.nick, room));
+        }
         let head = format!(":{SERVER} 353 {} = {} :", peer.nick, room.name);
         let mut row = head.clone();
         for member in &room.members {
@@ -202,6 +234,25 @@ impl Hub {
             self.peers[&id].out.offer(frame);
         }
     }
+}
+
+fn topic_reply(nick: &str, room: &Room) -> Vec<u8> {
+    if room.topic.is_empty() {
+        trailing(
+            format!(":{SERVER} 331 {nick} {} :", room.name),
+            b"No topic is set",
+        )
+    } else {
+        trailing(format!(":{SERVER} 332 {nick} {} :", room.name), &room.topic)
+    }
+}
+
+fn trailing(head: String, text: &[u8]) -> Vec<u8> {
+    let mut frame = head.into_bytes();
+    frame.extend_from_slice(text);
+    frame.extend_from_slice(b"\r\n");
+    debug_assert!(frame.len() <= MAX_LINE_BYTES);
+    frame
 }
 
 fn relay(prefix: &str, target: &str, text: &[u8]) -> Result<Vec<u8>, u16> {

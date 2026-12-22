@@ -55,9 +55,24 @@ fn two_registered_clients_exchange_room_messages_and_see_a_quit() {
         ":saintircd.local 353 Alice = #Rust :Alice\r\n"
     );
     assert!(line(&mut a).starts_with(":saintircd.local 366 Alice #Rust "));
+    send(&mut a, "TOPIC #rust\r\n");
+    assert!(line(&mut a).starts_with(":saintircd.local 331 Alice #Rust "));
+    send(&mut a, "TOPIC #rust :Harbor notices\r\n");
+    assert_eq!(
+        line(&mut a),
+        ":Alice!Alice@localhost TOPIC #Rust :Harbor notices\r\n"
+    );
+    send(&mut a, &format!("TOPIC #rust :{}\r\n", "x".repeat(351)));
+    assert!(line(&mut a).starts_with(":saintircd.local 417 Alice #rust "));
+    send(&mut b, "TOPIC #rust :not allowed\r\n");
+    assert!(line(&mut b).starts_with(":saintircd.local 442 Bob #rust "));
     send(&mut b, "JOIN #rust\r\n");
     assert_eq!(line(&mut a), ":Bob!Bob@localhost JOIN #Rust\r\n");
     assert_eq!(line(&mut b), ":Bob!Bob@localhost JOIN #Rust\r\n");
+    assert_eq!(
+        line(&mut b),
+        ":saintircd.local 332 Bob #Rust :Harbor notices\r\n"
+    );
     assert_eq!(
         line(&mut b),
         ":saintircd.local 353 Bob = #Rust :Alice Bob\r\n"
@@ -65,8 +80,16 @@ fn two_registered_clients_exchange_room_messages_and_see_a_quit() {
     assert!(line(&mut b).starts_with(":saintircd.local 366 Bob #Rust "));
     send(&mut b, "LIST\r\n");
     assert!(line(&mut b).starts_with(":saintircd.local 321 Bob "));
-    assert_eq!(line(&mut b), ":saintircd.local 322 Bob #Rust 2 :\r\n");
+    assert_eq!(
+        line(&mut b),
+        ":saintircd.local 322 Bob #Rust 2 :Harbor notices\r\n"
+    );
     assert!(line(&mut b).starts_with(":saintircd.local 323 Bob "));
+    send(&mut a, "TOPIC #rust :\r\n");
+    assert_eq!(line(&mut a), ":Alice!Alice@localhost TOPIC #Rust :\r\n");
+    assert_eq!(line(&mut b), ":Alice!Alice@localhost TOPIC #Rust :\r\n");
+    send(&mut b, "TOPIC #rust\r\n");
+    assert!(line(&mut b).starts_with(":saintircd.local 331 Bob #Rust "));
     send(&mut a, "PRIVMSG #rust :hello from Harbor\r\n");
     assert_eq!(
         line(&mut b),

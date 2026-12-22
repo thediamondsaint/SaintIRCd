@@ -258,7 +258,7 @@ fn serve(server: &State, stream: TcpStream, out: Output) -> io::Result<()> {
             );
             reg.out.offer(b"ERROR :Closing Link\r\n");
             return Ok(());
-        } else if [b"JOIN".as_slice(), b"PRIVMSG", b"PART", b"LIST"]
+        } else if [b"JOIN".as_slice(), b"PRIVMSG", b"PART", b"LIST", b"TOPIC"]
             .iter()
             .any(|name| command.eq_ignore_ascii_case(name))
         {
@@ -286,7 +286,23 @@ fn serve(server: &State, stream: TcpStream, out: Output) -> io::Result<()> {
 fn chat(reg: &Registration<'_>, prefix: &str, command: &[u8], params: &[&[u8]]) {
     let mut shared = reg.server.shared.lock().expect("server state poisoned");
     let hub = &mut shared.hub;
-    if command.eq_ignore_ascii_case(b"LIST") {
+    if command.eq_ignore_ascii_case(b"TOPIC") {
+        match params {
+            [name, ..] if params.len() <= 2 && valid_channel(name) => {
+                let name = std::str::from_utf8(name).expect("validated ASCII");
+                if let Err(code) = hub.topic(reg.id, prefix, name, params.get(1).copied()) {
+                    let text = match code {
+                        403 => "No such channel",
+                        442 => "You're not on that channel",
+                        _ => "Topic exceeds 350 bytes",
+                    };
+                    reg.numeric(code, &format!("{name} :{text}"));
+                }
+            }
+            [] => reg.numeric(461, "TOPIC :Not enough parameters"),
+            _ => reg.numeric(403, "* :Unsupported channel name or TOPIC form"),
+        }
+    } else if command.eq_ignore_ascii_case(b"LIST") {
         if params.is_empty() {
             hub.list(reg.id);
         } else {
