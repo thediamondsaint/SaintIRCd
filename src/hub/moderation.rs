@@ -136,7 +136,7 @@ impl Hub {
             return Err((461, "MODE :Expected one signed mode letter".to_owned()));
         }
         let enable = *sign == b'+';
-        let (changed, target) = match (*flag, argument) {
+        let (_changed, target) = match (*flag, argument) {
             (b'o' | b'v', Some(nick)) if crate::valid_nick(nick.as_bytes()) => {
                 let key = fold(nick);
                 let (&other, peer) = self
@@ -192,7 +192,9 @@ impl Hub {
                 room.key = Some(key.as_bytes().to_vec());
                 (true, Some(key.to_owned()))
             }
-            (b'k', _) if !enable => (room.key.take().is_some(), Some("*".to_owned())),
+            // RFC 2812 defines `-k` with no parameter, so the removal echo must
+            // not carry a placeholder argument.
+            (b'k', _) if !enable => (room.key.take().is_some(), None),
             (b'l', Some(limit)) if enable => {
                 let limit = limit
                     .parse::<usize>()
@@ -221,7 +223,12 @@ impl Hub {
                 (changed, None)
             }
             (b'n', None) if enable => (false, None),
-            (b'n', None) => return Err((472, "n :No-external-messages is fixed".to_owned())),
+            (b'n', None) => {
+                return Err((
+                    472,
+                    format!("n :No-external-messages is fixed for {channel}"),
+                ));
+            }
             (b'o' | b'v' | b'i' | b'm' | b't' | b'n' | b'b' | b'k' | b'l', _) => {
                 return Err((
                     461,
@@ -235,16 +242,17 @@ impl Hub {
                 ));
             }
         };
-        if changed {
-            let mut message = format!(":{prefix} MODE {} {mode}", room.name);
-            if let Some(nick) = target {
-                message.push(' ');
-                message.push_str(&nick);
-            }
-            message.push_str("\r\n");
-            for member in &room.members {
-                self.peers[member].out.offer(message.as_bytes());
-            }
+        // The MODE line is echoed for every accepted request, including a no-op
+        // such as `+i` on an already-invite-only room: client UIs commonly treat
+        // that acknowledgement as confirmation and would otherwise hang.
+        let mut message = format!(":{prefix} MODE {} {mode}", room.name);
+        if let Some(nick) = target {
+            message.push(' ');
+            message.push_str(&nick);
+        }
+        message.push_str("\r\n");
+        for member in &room.members {
+            self.peers[member].out.offer(message.as_bytes());
         }
         Ok(())
     }

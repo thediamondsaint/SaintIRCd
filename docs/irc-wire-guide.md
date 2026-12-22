@@ -33,6 +33,18 @@ See the [current interoperability profile](irc-interop.md) for `NOTICE`, `WHO`, 
 
 The first member of a new room gets operator status. IRCv3 clients that request `multi-prefix` see both roles (`@+Nick`) in `NAMES`, channel `WHO`, and the channel list in `WHOIS`; legacy clients see only `@Nick`. Operators can set bans (`+b`), a room key (`+k`), and a member limit (`+l`) alongside `+o`, `+v`, `+i`, `+m`, and `+t`. For example, `JOIN #Rust` can return `475` if the room has a key; retry with `JOIN #Rust <key>`. A successful join sends the usual JOIN and roster. See the [current interoperability profile](irc-interop.md#current-support-and-gaps); the historical examples below predate role prefixes.
 
+## Update: rate limits and mode replies
+
+Each session gets a token bucket of 60 commands with a 20-per-second refill; past
+that the server sends `ERROR :Excess flood` and closes the connection. Channel
+mode replies now match RFC 2812: `-k` and `-l` removals carry no parameter,
+`+l` outside 1-32 is `696`, a repeated `+k` is `467`, and `-n` is refused with
+`472` naming the channel. Every accepted MODE request is echoed to members, so a
+no-op such as `+i` on an already-invite-only room still produces the
+acknowledgement clients wait for. The binary accepts `--bind`, `--port`,
+`--max-clients` and `--allow-public`, and refuses a non-loopback bind without the
+last of those.
+
 ## Update: lifecycle hardening
 
 The accept loop now classifies transient failures (`Interrupted`, `WouldBlock`,

@@ -21,6 +21,12 @@ const VERSION: &str = concat!("SaintIRCd-", env!("CARGO_PKG_VERSION"));
 const QUEUE_DEPTH: usize = 64;
 /// Default socket write timeout applied to every served connection.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
+/// A session may send this many commands back to back before refill matters.
+const FLOOD_BURST: f64 = 60.0;
+/// Sustained inbound command rate allowed per session, in commands per second.
+/// A client that exceeds it is disconnected instead of being allowed to occupy
+/// a session slot indefinitely.
+const FLOOD_REFILL_PER_SECOND: f64 = 20.0;
 
 #[derive(Clone)]
 struct Output {
@@ -278,6 +284,9 @@ struct State {
     queue_depth: usize,
     poison_recoveries: AtomicU64,
     queue_overflows: Arc<AtomicU64>,
+    flood_disconnects: Arc<AtomicU64>,
+    flood_capacity: f64,
+    flood_refill_per_second: f64,
     registration_timeout: Duration,
     idle_timeout: Duration,
     pong_timeout: Duration,
@@ -312,6 +321,9 @@ impl Default for State {
             queue_depth: QUEUE_DEPTH,
             poison_recoveries: AtomicU64::new(0),
             queue_overflows: Arc::new(AtomicU64::new(0)),
+            flood_disconnects: Arc::new(AtomicU64::new(0)),
+            flood_capacity: FLOOD_BURST,
+            flood_refill_per_second: FLOOD_REFILL_PER_SECOND,
             registration_timeout: Duration::from_secs(60),
             idle_timeout: Duration::from_secs(120),
             pong_timeout: Duration::from_secs(30),
@@ -338,6 +350,21 @@ impl Server {
             pong_timeout: pong,
             ..State::default()
         }))
+    }
+
+    /// Override the inbound command-rate limit for a session, for tests that
+    /// need a deterministic flood cut-off.
+    pub fn with_flood_limits(burst: f64, refill_per_second: f64) -> Self {
+        Self(Arc::new(State {
+            flood_capacity: burst,
+            flood_refill_per_second: refill_per_second,
+            ..State::default()
+        }))
+    }
+
+    /// Number of sessions disconnected for exceeding the inbound rate limit.
+    pub fn flood_disconnects(&self) -> u64 {
+        self.0.flood_disconnects.load(Ordering::Relaxed)
     }
 
     #[cfg(test)]
@@ -483,6 +510,8 @@ fn serve(server: &State, stream: &TcpStream, out: Output) -> io::Result<()> {
     let mut deadline = Instant::now() + server.registration_timeout;
     let mut sequence = 0_u64;
     let mut pending: Option<String> = None;
+    let mut allowance = server.flood_capacity;
+    let mut allowance_at = Instant::now();
     loop {
         match read_frame(&mut reader, &mut line, deadline)? {
             Frame::Eof => return Ok(()),
@@ -520,6 +549,21 @@ fn serve(server: &State, stream: &TcpStream, out: Output) -> io::Result<()> {
             line.clear();
             continue;
         };
+        // Inbound rate limit: a client that floods is disconnected rather than
+        // allowed to hold a session slot and a share of the state lock.
+        let now = Instant::now();
+        allowance = (allowance
+            + now.duration_since(allowance_at).as_secs_f64() * server.flood_refill_per_second)
+            .min(server.flood_capacity);
+        allowance_at = now;
+        if allowance < 1.0 {
+            server.flood_disconnects.fetch_add(1, Ordering::Relaxed);
+            reg.reason = "Excess flood".to_owned();
+            reg.out.offer(b"ERROR :Excess flood\r\n");
+            return Ok(());
+        }
+        allowance -= 1.0;
+
         let command = message.command;
         let params = message.params.as_slice();
         let before = if reg.registered { reg.prefix() } else { None };

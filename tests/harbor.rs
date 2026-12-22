@@ -92,6 +92,107 @@ fn local_server_queries_and_nickname_history() {
     worker.join().unwrap().unwrap();
 }
 
+/// Pins the wire shape of the channel-mode paths the audit called out: key
+/// removal carries no parameter, a repeated key or an out-of-range limit is a
+/// numeric error, a no-op mode still gets an acknowledgement, and the fixed
+/// `-n` refusal names the channel.
+#[test]
+fn channel_mode_edges_report_rfc_shaped_replies() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let server = saintircd::Server::default();
+    let open = |nick| {
+        let mut client = connect(&listener);
+        let (socket, _) = listener.accept().unwrap();
+        let state = server.clone();
+        let worker = thread::spawn(move || state.serve(socket));
+        send(
+            &mut client,
+            &format!("NICK {nick}\r\nUSER {nick} 0 * :Test User\r\n"),
+        );
+        assert!(line(&mut client).contains(&format!(" 001 {nick} ")));
+        greeting_tail(&mut client, nick);
+        (client, worker)
+    };
+    let (mut a, wa) = open("Warden");
+    let (mut b, wb) = open("Visitor");
+    send(&mut a, "JOIN #Test\r\n");
+    assert!(line(&mut a).contains(" JOIN #Test"));
+    drain_until(&mut a, " 366 Warden #Test");
+    send(&mut b, "JOIN #Test\r\n");
+    assert!(line(&mut a).contains(" JOIN #Test"));
+    drain_until(&mut b, " 366 Visitor #Test");
+
+    // Setting a key twice is refused; removing it echoes no parameter.
+    send(&mut a, "MODE #Test +k harbor\r\n");
+    for peer in [&mut a, &mut b] {
+        assert_eq!(
+            line(peer),
+            ":Warden!Warden@localhost MODE #Test +k harbor\r\n"
+        );
+    }
+    send(&mut a, "MODE #Test +k other\r\n");
+    assert!(line(&mut a).contains(" 467 Warden #Test "));
+    send(&mut a, "MODE #Test -k\r\n");
+    for peer in [&mut a, &mut b] {
+        assert_eq!(
+            line(peer),
+            ":Warden!Warden@localhost MODE #Test -k\r\n",
+            "`-k` must not carry a placeholder argument"
+        );
+    }
+
+    // Limits are validated, and a removal likewise carries no parameter.
+    for bad in ["0", "33", "abc"] {
+        send(&mut a, &format!("MODE #Test +l {bad}\r\n"));
+        assert!(
+            line(&mut a).contains(" 696 Warden #Test l * "),
+            "limit {bad} must be refused"
+        );
+    }
+    send(&mut a, "MODE #Test +l 5\r\n");
+    for peer in [&mut a, &mut b] {
+        assert_eq!(line(peer), ":Warden!Warden@localhost MODE #Test +l 5\r\n");
+    }
+    send(&mut a, "MODE #Test -l\r\n");
+    for peer in [&mut a, &mut b] {
+        assert_eq!(line(peer), ":Warden!Warden@localhost MODE #Test -l\r\n");
+    }
+
+    // A no-op mode is still acknowledged, so a client is never left waiting.
+    send(&mut a, "MODE #Test +i\r\nMODE #Test +i\r\n");
+    for peer in [&mut a, &mut b] {
+        assert_eq!(line(peer), ":Warden!Warden@localhost MODE #Test +i\r\n");
+        assert_eq!(line(peer), ":Warden!Warden@localhost MODE #Test +i\r\n");
+    }
+    send(&mut a, "MODE #Test +n\r\n");
+    for peer in [&mut a, &mut b] {
+        assert_eq!(line(peer), ":Warden!Warden@localhost MODE #Test +n\r\n");
+    }
+    // `-n` is a fixed mode here: refuse it and say which channel.
+    send(&mut a, "MODE #Test -n\r\n");
+    assert!(line(&mut a).contains(" 472 Warden n :No-external-messages is fixed for #Test"));
+
+    // Reading modes: the channel, then another user's modes.
+    send(&mut a, "MODE #Test\r\n");
+    assert!(line(&mut a).contains(" 324 Warden #Test +"));
+    send(&mut a, "MODE Warden\r\nPING :self\r\n");
+    assert!(
+        line(&mut a).contains(" 221 Warden "),
+        "a self mode query must report this client's own modes"
+    );
+    assert_eq!(line(&mut a), "PONG :self\r\n");
+    send(&mut a, "MODE Visitor\r\n");
+    assert!(
+        line(&mut a).contains(" 502 Warden "),
+        "other-user mode is refused"
+    );
+
+    drop(a);
+    assert!(wa.join().is_ok());
+    drop(b);
+    assert!(wb.join().is_ok());
+}
+
 #[test]
 fn channel_operators_control_modes_invitations_voice_and_kicks() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -491,6 +592,43 @@ fn cap_ls_without_a_version_does_not_enable_cap_notify() {
     );
     assert_eq!(line(&mut client), "PONG :cap-done\r\n");
     drop(client);
+    worker.join().unwrap().unwrap();
+}
+
+/// A client that floods is disconnected, and the limit is generous enough that
+/// an ordinary burst of setup commands passes.
+#[test]
+fn a_flooding_client_is_disconnected_but_a_normal_burst_is_not() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let server = saintircd::Server::with_flood_limits(5.0, 0.1);
+    let mut client = connect(&listener);
+    let (socket, _) = listener.accept().unwrap();
+    let state = server.clone();
+    let worker = thread::spawn(move || state.serve(socket));
+    send(&mut client, "NICK Flood\r\nUSER flood 0 * :Flood\r\n");
+    assert!(line(&mut client).contains(" 001 Flood "));
+    greeting_tail(&mut client, "Flood");
+    // The bucket starts at the burst size, so four more commands are allowed.
+    send(&mut client, "PING :1\r\nPING :2\r\n");
+    assert_eq!(line(&mut client), "PONG :1\r\n");
+    assert_eq!(line(&mut client), "PONG :2\r\n");
+    // Drain the remainder, then the next command must be refused.
+    send(&mut client, &"PING :x\r\n".repeat(20));
+    let mut seen_error = false;
+    for _ in 0..32 {
+        let reply = line(&mut client);
+        if reply.contains("ERROR :Excess flood") {
+            seen_error = true;
+            break;
+        }
+    }
+    assert!(seen_error, "the flood must be refused with an ERROR line");
+    assert_eq!(
+        client.read_line(&mut String::new()).unwrap(),
+        0,
+        "the flooding session must be closed"
+    );
+    assert_eq!(server.flood_disconnects(), 1, "the disconnect is counted");
     worker.join().unwrap().unwrap();
 }
 
