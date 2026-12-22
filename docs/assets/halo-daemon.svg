@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 364" width="384" height="364" role="img" aria-labelledby="title desc">
+  <title id="title">The SaintIRCd halo daemon</title>
+  <desc id="desc">A grinning rust-orange daemon with small horns, a pointed tail, and a golden halo, illustrated like a screen-printed terminal sticker.</desc>
+  <defs>
+    <pattern id="dots" width="6" height="6" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r="1" fill="#141218" opacity=".34"/></pattern>
+  </defs>
+  <ellipse cx="194" cy="331" rx="127" ry="15" fill="#161319" opacity=".55"/>
+  <g stroke="#151218" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M257 277c42 29 94 5 74-45l-16 2 7-36 31 21-15 8c28 65-29 103-87 67z" fill="#e77748"/>
+    <path d="M103 242c-40-16-50-1-56 13 15-3 25 2 29 14-16 0-24 8-24 17 19 13 47 8 73-7zm169 0c40-16 50-1 56 13-15-3-25 2-29 14 16 0 24 8 24 17-19 13-47 8-73-7z" fill="#ad4337"/>
+    <path d="M142 281c-7 17-19 25-22 39-3 12 16 12 37 10l22-4-2-35zm97 0c7 17 19 25 22 39 3 12-16 12-37 10l-22-4 2-35z" fill="#b54839"/>
+    <path d="M118 153c-25-10-43-34-45-67 15 14 32 21 58 25zm138 0c25-10 43-34 45-67-15 14-32 21-58 25z" fill="#ffd18a"/>
+    <path d="M123 119c18-16 42-22 65-22 31 0 57 10 76 30 23 25 31 58 24 96-9 50-41 80-98 81-52 1-92-26-101-75-8-45 5-85 34-110z" fill="#ed7d4e"/>
+    <path d="M92 220c17 32 52 45 94 45s80-15 102-49c-7 53-41 87-98 88-52 1-91-26-98-84z" fill="#ba4938" stroke="none"/>
+    <path d="M92 220c17 32 52 45 94 45s80-15 102-49c-7 53-41 87-98 88-52 1-91-26-98-84z" fill="url(#dots)" stroke="none"/>
+    <path d="M123 119c18-16 42-22 65-22 31 0 57 10 76 30 23 25 31 58 24 96-9 50-41 80-98 81-52 1-92-26-101-75-8-45 5-85 34-110z" fill="none"/>
+    <path d="M114 164c11-15 25-24 47-28m-19 42 19-7m54 0 19 7" fill="none"/>
+    <path d="M132 203h26m60 0h26" stroke="#ffb16c" stroke-width="20"/>
+    <path d="M139 198h15m68 0h15" stroke-width="12"/>
+    <path d="M155 223q33 15 66 0-8 37-33 37t-33-37z" fill="#19151c"/>
+    <path d="M164 226l9 13 7-9m16 0 7 9 9-13" fill="#ffdfaa" stroke="none"/>
+    <ellipse cx="188" cy="60" rx="70" ry="19" fill="none" stroke-width="21"/>
+    <ellipse cx="188" cy="60" rx="70" ry="19" fill="none" stroke="#faca6d" stroke-width="11"/>
+    <path d="M124 52c21-13 74-16 108-7" fill="none" stroke="#ffedbc" stroke-width="4"/>
+  </g>
+  <g fill="#faca6d"><path d="M52 106l4 10 10 4-10 4-4 10-4-10-10-4 10-4zm272-32 4 10 10 4-10 4-4 10-4-10-10-4 10-4z"/><path d="M331 145h5v16h-5zM325 151h17v5h-17zM45 188h4v13h-4zM41 192h13v4H41z"/></g>
+</svg>

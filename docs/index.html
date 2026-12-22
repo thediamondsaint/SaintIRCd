@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="SaintIRCd is a lightweight IRC daemon being built from scratch in Rust. Follow the wire protocol, build log, and roadmap.">
+<meta name="theme-color" content="#19161b">
+<title>SaintIRCd — A little daemon with a halo</title>
+<link rel="icon" href="assets/halo-daemon.svg" type="image/svg+xml">
+<style>
+:root{color-scheme:dark;--ink:#f4e3ca;--muted:#c7b8a9;--base:#19161b;--panel:#211d22;--edge:#54464d;--gold:#faca6d;--rust:#f09467;--mono:'Cascadia Code',Consolas,monospace;--display:Georgia,'Times New Roman',serif}
+*,*::before,*::after{box-sizing:border-box}body{margin:0;background:var(--base);color:var(--ink);font:1rem/1.6 'Segoe UI',Arial,sans-serif}a{color:var(--gold);text-underline-offset:.26em}a:hover{color:#ffedbc}a:focus-visible{outline:2px solid var(--gold);outline-offset:4px}.wrap{width:min(100% - 3rem,69rem);margin-inline:auto}.overline{font:700 .77rem/1.4 var(--mono);letter-spacing:.15em;text-transform:uppercase;color:var(--gold)}
+header{border-bottom:1px solid var(--edge)}.top{display:flex;justify-content:space-between;align-items:center;gap:.75rem;min-height:4.5rem}.brand{font:700 1rem var(--mono);color:var(--ink);text-decoration:none;letter-spacing:.03em}.brand span{color:var(--rust)}nav{display:flex;flex-wrap:wrap;gap:0 1.25rem}nav a{display:inline-flex;align-items:center;min-height:44px;font:.83rem var(--mono)}
+.hero{padding-block:clamp(3rem,7vw,6rem);display:grid;grid-template-columns:minmax(0,1fr) minmax(13rem,.7fr);align-items:center;gap:clamp(1rem,5vw,5rem)}h1,h2,p{margin-top:0}h1{margin-bottom:1.25rem;font:400 clamp(3.1rem,7.4vw,6.5rem)/.94 var(--display);letter-spacing:-.07em;text-wrap:balance}h1 em{font-weight:400;color:var(--rust)}.lead{max-width:36rem;color:var(--muted);font-size:clamp(1.08rem,2vw,1.24rem)}.cta{display:inline-flex;align-items:center;min-height:46px;padding:.5rem 1rem;border:1px solid var(--gold);text-decoration:none;font:700 .85rem var(--mono);color:var(--base);background:var(--gold)}.cta:hover{background:#ffedbc;color:var(--base)}
+figure{margin:0;position:relative;border:1px solid var(--edge);background-color:#251e23;background-image:radial-gradient(#685052 1px,transparent 1px);background-size:12px 12px;text-align:center}figure img{display:block;width:100%;height:auto}figcaption{border-top:1px solid var(--edge);background:var(--panel);padding:.7rem;font:.72rem var(--mono);color:var(--muted);letter-spacing:.09em}
+.section{border-top:1px solid var(--edge);padding-block:clamp(2.5rem,5vw,4.25rem)}.split{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1fr);gap:clamp(1.2rem,5vw,4.5rem)}h2{font:400 clamp(2rem,4.4vw,3.5rem)/1.06 var(--display);letter-spacing:-.045em;margin-bottom:.8rem;text-wrap:balance}.section p:not(.overline){color:var(--muted)}.terminal{align-self:center;border:1px solid var(--edge);background:#141216}.terminal div{border-bottom:1px solid var(--edge);background:var(--panel);color:var(--muted);padding:.6rem .9rem;font:.75rem var(--mono)}pre{margin:0;padding:1.1rem;overflow:auto;line-height:1.7}code{font-family:var(--mono);font-size:.89em}.tx{color:var(--rust)}.rx{color:var(--gold)}
+.log{list-style:none;padding:0;margin:0}.log li{display:grid;grid-template-columns:5.8rem 1fr;gap:.4rem 1.1rem;border-bottom:1px solid var(--edge);padding:0 0 .85rem;margin-bottom:.85rem}.log li:last-child{border:0;margin-bottom:0}.log p{margin:0}.state{color:var(--gold);font:700 .74rem/2 var(--mono);letter-spacing:.08em;text-transform:uppercase}.log strong{display:block;color:var(--ink);font-weight:650}footer .top{align-items:flex-start;padding-block:1rem;min-height:0;color:var(--muted);font:.77rem/1.7 var(--mono)}footer{border-top:1px solid var(--edge)}
+@media(max-width:680px){.wrap{width:calc(100% - 2rem)}.hero,.split{grid-template-columns:1fr}.hero{padding-block:2.5rem;gap:1.6rem}figure{max-width:20rem}.log li{grid-template-columns:4.6rem 1fr}.top{gap:.4rem}nav{gap:.75rem}}@media(max-width:380px){nav a{font-size:.72rem}.brand{font-size:.9rem}}
+</style>
+</head>
+<body id="top">
+<header><div class="wrap top"><a class="brand" href="#top">Saint<span>IRCd</span></a><nav aria-label="Main"><a href="#wire">On the wire</a><a href="#roadmap">Build log</a></nav></div></header>
+<main>
+  <div class="wrap hero">
+    <div><p class="overline">Rust · IRC · from scratch</p><h1>A little daemon<br>with a <em>halo.</em></h1><p class="lead">SaintIRCd is an IRC server built from the wire up in Rust. Start with the standard library, keep the protocol readable, and earn every feature with a test.</p><a class="cta" href="https://github.com/thediamondsaint/SaintIRCd">Browse the Rust source &rarr;</a></div>
+    <figure><img src="assets/halo-daemon.svg" width="384" height="364" alt="A grinning rust-orange daemon with horns, a pointed tail and a golden halo"><figcaption>FIELD GUIDE / THE HALO DAEMON</figcaption></figure>
+  </div>
+  <section class="section" id="wire"><div class="wrap split">
+    <div><p class="overline">01 / On the wire</p><h2>It answers.</h2><p>The current build runs on <code>127.0.0.1:6667</code> and answers <code>PING</code> with <code>PONG</code>. Tests cover split commands, multiple commands in a single write, and the 512-byte line limit.</p><p>This is a local protocol prototype. It serves one connection at a time; registration and chat are not implemented yet.</p></div>
+    <div class="terminal"><div>LOCAL SESSION · EXAMPLE EXCHANGE</div><pre><code>$ cargo run --offline
+SaintIRCd listening on 127.0.0.1:6667
+
+<span class="tx">client &gt; PING :hello</span>
+<span class="rx">server &lt; PONG :hello</span></code></pre></div>
+  </div></section>
+  <section class="section" id="roadmap"><div class="wrap split">
+    <div><p class="overline">02 / Build log</p><h2>From first reply to a room full of people.</h2><p>Each milestone has a wire-level test before it gets called done. The goal is small, dependable rooms, not a pile of server features nobody asked for.</p><a href="https://github.com/thediamondsaint/SaintIRCd/blob/main/docs/irc-protocol.md">Read the protocol notes &rarr;</a></div>
+    <ol class="log">
+      <li><span class="state">Verified</span><div><strong>Framing and PING/PONG</strong><p>Dependency-free Rust, a bounded line reader, and TCP integration tests.</p></div></li>
+      <li><span class="state">Next</span><div><strong>Registration</strong><p><code>NICK</code>, <code>USER</code>, welcome replies, and nickname ownership across sessions.</p></div></li>
+      <li><span class="state">Planned</span><div><strong>Two-client chat</strong><p><code>JOIN</code>, <code>PRIVMSG</code>, and clean departures.</p></div></li>
+      <li><span class="state">Planned</span><div><strong>Real-client compatibility</strong><p>Test an actual IRC client against the greeting, channel flow, and keepalive.</p></div></li>
+    </ol>
+  </div></section>
+</main>
+<footer><div class="wrap top"><span>SaintIRCd / A little daemon with a halo.</span><a href="https://github.com/thediamondsaint/SaintIRCd">GitHub</a></div></footer>
+</body>
+</html>

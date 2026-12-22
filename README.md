@@ -1,0 +1,44 @@
+# SaintIRCd
+
+<img src="docs/assets/halo-daemon.svg" alt="A rust-orange daemon with a golden halo" width="176" align="right">
+
+**A little daemon with a halo.**
+
+A small, single-server IRC daemon written from scratch in Rust. The first release goal is local, in-memory chat, not a public or fully IRC-compatible service. The current build is the `PING`/`PONG` prototype.
+
+[Project site](https://thediamondsaint.github.io/SaintIRCd/) · [Build roadmap](#build-order)
+
+## Run locally
+
+```sh
+cargo run --offline
+```
+
+The first slice listens on `127.0.0.1:6667`, serves one connection at a time, and supports `PING`/`PONG` only. A raw TCP client can send `PING :hello\r\n` and read `PONG :hello\r\n`. Registration and chat are not implemented yet.
+
+```sh
+cargo test --offline
+cargo fmt -- --check
+cargo clippy --offline --all-targets -- -D warnings
+```
+
+## Concepts
+
+- **Framing.** TCP is a byte stream, not a stream of messages. Buffer incoming bytes until a CRLF (`\r\n`) ends a line. One read may contain half a line or several lines. For the initial untagged protocol, cap each line at 512 bytes including CRLF; reject an overlong line without continuing to grow the buffer.
+- **Parsing.** Turn a line into a command and parameters. In `PRIVMSG #rust :hello world`, the colon starts a trailing parameter that preserves spaces. The parser does not know about sockets or users.
+- **State.** A new connection is unregistered. Once it has a valid `NICK` and `USER`, send welcome numeric `001`. Keep one authoritative map for nicknames and one for channel membership. Derive sender identity from the connection, not from a prefix supplied by the client.
+- **Routing.** Commands update state and produce replies for one or more connections. Keep protocol state independent of I/O so routing can be tested without sockets. Start with one state owner and bounded per-client outbound queues so a slow reader does not stall everyone.
+
+## Protocol reference
+
+[IRC protocol notes](docs/irc-protocol.md) map the RFC wire rules, commands, and numerics to the SaintIRCd milestones. The original RFC texts are saved under `docs/rfc/`. The [acceptance and interoperability checklist](docs/irc-interop.md) adds concrete wire fixtures, concurrency checks, and the real-client test plan.
+
+## Build order
+
+| Slice | Acceptance check |
+| --- | --- |
+| 1. Framing and `PING` | Over loopback, `PING :hello\r\n` returns `PONG :hello\r\n`, including when the command is split across reads. Two commands in one write get two replies. An oversized line is rejected. |
+| 2. Registration | `NICK` and `USER` in either order produce one `001`; a second client cannot claim an active nickname. |
+| 3. Two-client chat | Two registered clients `JOIN #rust`; a `PRIVMSG` from one reaches the other. `QUIT` or disconnect removes the departing client from the state. |
+
+Start with the Rust standard library and bind to `127.0.0.1`. No TLS, persistence, federation, or IRCv3 capability negotiation in the first milestone. Use raw TCP integration tests before trying full IRC clients; those clients may require more registration and channel replies than this milestone provides.
