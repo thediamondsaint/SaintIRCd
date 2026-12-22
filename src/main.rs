@@ -79,7 +79,14 @@ impl Config {
     }
 }
 
-fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> {
+/// What the command line asked for.
+enum Parsed {
+    Run(Config),
+    /// `--help` is a successful request for the usage text, not an error.
+    Help,
+}
+
+fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
     let mut config = Config::default();
     let mut allow_public = false;
     let mut cert: Option<PathBuf> = None;
@@ -123,7 +130,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> 
                 println!("  {}", saintircd::branding::VERSION);
                 std::process::exit(0);
             }
-            "--help" | "-h" => return Err(USAGE.to_owned()),
+            "--help" | "-h" => return Ok(Parsed::Help),
             other => return Err(format!("unrecognised argument: {other}\n{USAGE}")),
         }
     }
@@ -162,7 +169,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> 
             config.bind
         ));
     }
-    Ok(config)
+    Ok(Parsed::Run(config))
 }
 
 fn positive(raw: &str, flag: &str) -> Result<usize, String> {
@@ -477,7 +484,11 @@ fn run(config: Config) -> io::Result<()> {
 
 fn main() -> io::Result<()> {
     match parse_args(std::env::args().skip(1)) {
-        Ok(config) => run(config),
+        Ok(Parsed::Run(config)) => run(config),
+        Ok(Parsed::Help) => {
+            println!("{USAGE}");
+            Ok(())
+        }
         Err(message) => {
             eprintln!("{message}");
             std::process::exit(2);
@@ -490,7 +501,18 @@ mod tests {
     use super::*;
 
     fn args(list: &[&str]) -> Result<Config, String> {
-        parse_args(list.iter().map(|value| (*value).to_owned()))
+        match parse_args(list.iter().map(|value| (*value).to_owned())) {
+            Ok(Parsed::Run(config)) => Ok(config),
+            Ok(Parsed::Help) => Err(USAGE.to_owned()),
+            Err(message) => Err(message),
+        }
+    }
+
+    fn help_requested(list: &[&str]) -> bool {
+        matches!(
+            parse_args(list.iter().map(|value| (*value).to_owned())),
+            Ok(Parsed::Help)
+        )
     }
 
     fn listener() -> (TcpListener, TcpStream) {
@@ -609,7 +631,12 @@ mod tests {
                 .unwrap_err()
                 .contains("unrecognised argument")
         );
-        assert!(args(&["--help"]).unwrap_err().contains(USAGE));
+        assert!(
+            help_requested(&["--help"]),
+            "help must be a success, not an error"
+        );
+        assert!(help_requested(&["-h"]));
+        assert!(!help_requested(&["--nope"]));
     }
 
     #[test]
