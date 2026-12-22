@@ -1,5 +1,7 @@
 # SaintIRCd wire guide
 
+**Start with [Follow the message](https://thediamondsaint.github.io/SaintIRCd/wire-guide.html), the illustrated edition.** The halo daemon walks you through two clients connecting, getting nicknames, and exchanging their first message.
+
 An in-depth companion to [the RFC extraction](irc-protocol.md) and the
 [acceptance and interoperability checklist](irc-interop.md). Those two files are a
 requirement checklist; this guide explains **how the bytes actually move** through the

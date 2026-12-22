@@ -6,7 +6,7 @@
 
 A small, single-server IRC daemon written from scratch in Rust. The current build supports local, in-memory chat. Harbor IRC is the first compatibility target; this is not a public or fully IRC-compatible server.
 
-[Project site](https://thediamondsaint.github.io/SaintIRCd/) · [Build roadmap](#build-order)
+[Project site](https://thediamondsaint.github.io/SaintIRCd/) · [Illustrated wire guide](https://thediamondsaint.github.io/SaintIRCd/wire-guide.html) · [Build roadmap](#build-order)
 
 ## Run locally
 
