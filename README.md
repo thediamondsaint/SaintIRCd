@@ -33,6 +33,8 @@ With Harbor's Python source and Tk available, the desktop smoke test can run aga
 
 ## Protocol reference
 
+The [in-depth wire guide](docs/irc-wire-guide.md) explains framing, session state, channel behavior, and exact request/reply examples. It marks the original source snapshot and the subsequent registration changes separately.
+
 [IRC protocol notes](docs/irc-protocol.md) map the RFC wire rules, commands, and numerics to the SaintIRCd milestones. The original RFC texts are saved under `docs/rfc/`. The [acceptance and interoperability checklist](docs/irc-interop.md) adds concrete wire fixtures, concurrency checks, and the real-client test plan.
 
 ## Build order
