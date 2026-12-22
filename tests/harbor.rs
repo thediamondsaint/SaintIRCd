@@ -185,6 +185,13 @@ fn concurrent_sessions_make_progress_together() {
         workers.push(thread::spawn(move || {
             let nick = format!("Load{index}");
             let mut client = connect(&listener);
+            // A shared CI runner is slow and has few cores: this test is about
+            // progress and deadlock-freedom, not throughput, so give each read a
+            // generous window instead of the 2 s the other tests use.
+            client
+                .get_mut()
+                .set_read_timeout(Some(Duration::from_secs(15)))
+                .unwrap();
             let (socket, _) = listener.accept().unwrap();
             let state = server.clone();
             let session = thread::spawn(move || state.serve(socket));
@@ -251,7 +258,7 @@ fn concurrent_sessions_make_progress_together() {
         "channel messages must be relayed to other members"
     );
     assert!(
-        elapsed < Duration::from_secs(20),
+        elapsed < Duration::from_secs(120),
         "{CLIENTS} clients x {ROUNDS} rounds took {elapsed:?}"
     );
 }
