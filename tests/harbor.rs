@@ -103,6 +103,72 @@ fn local_server_queries_and_nickname_history() {
 /// finish within a generous bound, and channel messages must reach the other
 /// members. A sender never receives its own channel message back, matching
 /// normal IRC behaviour.
+/// The halo daemon art must survive the trip: the MOTD arrives as 375/372/376
+/// with the mascot intact, and a suppressed MOTD still answers 422.
+#[test]
+fn the_message_of_the_day_carries_the_banner() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let server = saintircd::Server::default();
+    let mut client = connect(&listener);
+    let (socket, _) = listener.accept().unwrap();
+    let state = server.clone();
+    let worker = thread::spawn(move || state.serve(socket));
+    send(&mut client, "NICK Pilgrim\r\nUSER pilgrim 0 * :Pilgrim\r\n");
+    assert!(line(&mut client).contains(" 001 Pilgrim "));
+    let mut motd = Vec::new();
+    for _ in 0..64 {
+        let reply = line(&mut client);
+        if reply.starts_with(":saintircd.local 375 Pilgrim ") {
+            motd.clear();
+            continue;
+        }
+        if reply.starts_with(":saintircd.local 376 Pilgrim ") {
+            break;
+        }
+        if reply.starts_with(":saintircd.local 372 Pilgrim :-") {
+            motd.push(reply);
+        }
+    }
+    let art: String = motd.concat();
+    assert!(!art.is_empty(), "the greeting must include the MOTD");
+    assert!(art.contains(".-\"\"\"\"\"-."), "the halo is missing: {art}");
+    assert!(
+        art.contains("| o o |"),
+        "the daemon's eyes are missing: {art}"
+    );
+    assert!(
+        art.contains("/join #room"),
+        "the welcome text is missing: {art}"
+    );
+    // Every frame must stay inside the 512-byte line budget.
+    for frame in &motd {
+        assert!(frame.len() < 512, "oversized MOTD frame: {}", frame.len());
+    }
+    send(&mut client, "QUIT :done\r\n");
+    let _ = line(&mut client);
+    worker.join().unwrap().unwrap();
+
+    // Suppressing it falls back to 422.
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let bare = saintircd::Server::without_motd();
+    let mut client = connect(&listener);
+    let (socket, _) = listener.accept().unwrap();
+    let worker = thread::spawn(move || bare.serve(socket));
+    send(&mut client, "NICK Bare\r\nUSER bare 0 * :Bare\r\n");
+    assert!(line(&mut client).contains(" 001 Bare "));
+    let mut saw_422 = false;
+    for _ in 0..16 {
+        let reply = line(&mut client);
+        if reply.starts_with(":saintircd.local 422 Bare ") {
+            saw_422 = true;
+            break;
+        }
+    }
+    assert!(saw_422, "a suppressed MOTD must answer 422");
+    drop(client);
+    assert!(worker.join().is_ok());
+}
+
 #[test]
 fn concurrent_sessions_make_progress_together() {
     const CLIENTS: usize = 8;
@@ -787,7 +853,7 @@ fn cap_delays_welcome_and_reports_unsupported_capabilities() {
 }
 
 fn greeting_tail(client: &mut BufReader<TcpStream>, nick: &str) {
-    for code in ["002", "003", "004", "005", "251", "254", "255", "422"] {
+    for code in ["002", "003", "004", "005", "251", "254", "255"] {
         let reply = line(client);
         assert!(
             reply.starts_with(&format!(":saintircd.local {code} {nick} ")),
@@ -797,6 +863,23 @@ fn greeting_tail(client: &mut BufReader<TcpStream>, nick: &str) {
             assert!(reply.contains("CASEMAPPING=rfc1459 CHANTYPES=# NICKLEN=9"));
         }
     }
+    // The message of the day closes with 376, or reports 422 when suppressed.
+    let start = line(client);
+    assert!(
+        start.starts_with(&format!(":saintircd.local 375 {nick} ")),
+        "{start:?}"
+    );
+    for _ in 0..64 {
+        let reply = line(client);
+        if reply.starts_with(&format!(":saintircd.local 376 {nick} ")) {
+            return;
+        }
+        assert!(
+            reply.starts_with(&format!(":saintircd.local 372 {nick} ")),
+            "unexpected frame inside the MOTD: {reply:?}"
+        );
+    }
+    panic!("the message of the day never ended");
 }
 
 #[test]
@@ -905,8 +988,11 @@ fn two_registered_clients_exchange_room_messages_and_see_a_quit() {
         ":Alice!Alice@localhost NOTICE Bob :heads up\r\n"
     );
     assert_eq!(line(&mut a), "PONG :notice-barrier\r\n");
-    send(&mut b, "MOTD\r\nLUSERS\r\nVERSION\r\nBOGUS\r\n");
-    for code in [422, 251, 254, 255, 351, 421] {
+    send(&mut b, "MOTD\r\n");
+    assert!(line(&mut b).starts_with(":saintircd.local 375 Bob "));
+    drain_until(&mut b, " 376 Bob ");
+    send(&mut b, "LUSERS\r\nVERSION\r\nBOGUS\r\n");
+    for code in [251, 254, 255, 351, 421] {
         assert!(line(&mut b).starts_with(&format!(":saintircd.local {code} Bob ")));
     }
     send(&mut b, "LIST\r\n");

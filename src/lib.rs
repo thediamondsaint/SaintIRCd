@@ -9,6 +9,7 @@ use std::sync::{
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+pub mod branding;
 mod hub;
 mod protocol;
 mod server_queries;
@@ -18,7 +19,7 @@ use protocol::parse_client;
 
 const MAX_LINE_BYTES: usize = 512;
 const SERVER: &str = "saintircd.local";
-const VERSION: &str = concat!("SaintIRCd-", env!("CARGO_PKG_VERSION"));
+const VERSION: &str = branding::VERSION;
 const QUEUE_DEPTH: usize = 64;
 /// Default socket write timeout applied to every served connection.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -159,6 +160,26 @@ impl Registration<'_> {
         self.nick.as_deref().unwrap_or("*")
     }
 
+    /// Send the message of the day as `375`/`372`/`376`, or `422` when there is
+    /// none. Art and text lines are prefixed with `- `, the convention clients
+    /// use to tell MOTD text apart from a server notice.
+    fn send_motd(&self) {
+        let motd = self.server.motd.clone();
+        if motd.is_empty() {
+            self.numeric(422, ":MOTD File is missing");
+            return;
+        }
+        self.numeric(375, &format!(":- {SERVER} Message of the day -"));
+        for line in &motd {
+            if line.is_empty() {
+                self.numeric(372, ":-");
+            } else {
+                self.numeric(372, &format!(":- {line}"));
+            }
+        }
+        self.numeric(376, ":End of MOTD command");
+    }
+
     fn numeric(&self, code: u16, args: &str) {
         self.out
             .offer(format!(":{SERVER} {code:03} {} {args}\r\n", self.target()).as_bytes());
@@ -275,7 +296,7 @@ impl Registration<'_> {
         self.numeric(4, &format!("{SERVER} {VERSION} - biklmntov ov"));
         self.numeric(5, "CASEMAPPING=rfc1459 CHANTYPES=# NICKLEN=9 CHANNELLEN=50 TOPICLEN=350 PREFIX=(ov)@+ CHANMODES=b,k,l,imnt MODES=1 MAXLIST=b:32 :are supported by this server");
         self.lusers(counts.0, counts.1);
-        self.numeric(422, ":MOTD File is missing");
+        self.send_motd();
     }
 
     fn reserve_nick(&mut self, nick: &str, old_prefix: Option<&str>) -> bool {
@@ -363,6 +384,7 @@ struct State {
     flood_capacity: f64,
     flood_refill_per_second: f64,
     max_queued_bytes: usize,
+    motd: Vec<String>,
     registration_timeout: Duration,
     idle_timeout: Duration,
     pong_timeout: Duration,
@@ -399,6 +421,7 @@ impl Default for State {
             queue_overflows: Arc::new(AtomicU64::new(0)),
             flood_disconnects: Arc::new(AtomicU64::new(0)),
             max_queued_bytes: MAX_QUEUED_BYTES,
+            motd: branding::motd(),
             flood_capacity: FLOOD_BURST,
             flood_refill_per_second: FLOOD_REFILL_PER_SECOND,
             registration_timeout: Duration::from_secs(60),
@@ -437,6 +460,24 @@ impl Server {
             flood_refill_per_second: refill_per_second,
             ..State::default()
         }))
+    }
+
+    /// Replace the message of the day with the given lines.
+    pub fn with_motd(lines: Vec<String>) -> Self {
+        Self(Arc::new(State {
+            motd: lines,
+            ..State::default()
+        }))
+    }
+
+    /// Serve `422` instead of a message of the day.
+    pub fn without_motd() -> Self {
+        Self::with_motd(Vec::new())
+    }
+
+    /// The message of the day currently in effect.
+    pub fn motd(&self) -> &[String] {
+        &self.0.motd
     }
 
     /// Override the per-session ceiling on unacknowledged outbound bytes.
@@ -867,7 +908,7 @@ fn chat(reg: &Registration<'_>, prefix: &str, command: &[u8], params: &[&[u8]]) 
             hub.presence(reg.id, &nicks, userhost);
         }
     } else if command.eq_ignore_ascii_case(b"MOTD") {
-        reg.numeric(422, ":MOTD File is missing");
+        reg.send_motd();
     } else if command.eq_ignore_ascii_case(b"VERSION") {
         reg.numeric(351, &format!("{VERSION} {SERVER} :SaintIRCd"));
     } else if command.eq_ignore_ascii_case(b"LUSERS") {

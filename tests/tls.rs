@@ -138,6 +138,18 @@ fn a_tls_client_can_handshake_and_register() {
     }
     assert!(saw_welcome, "no welcome over TLS: {welcome}");
 
+    // Drain the message of the day before asserting on later replies.
+    for _ in 0..64 {
+        let mut line = String::new();
+        assert!(
+            client.read_line(&mut line).unwrap() > 0,
+            "connection closed during the MOTD"
+        );
+        if line.starts_with(":saintircd.local 376 Secure ") {
+            break;
+        }
+    }
+
     // The session must be usable in both directions, and channel traffic must
     // flow over the encrypted transport.
     client
@@ -146,7 +158,7 @@ fn a_tls_client_can_handshake_and_register() {
         .unwrap();
     let mut seen_join = false;
     let mut seen_pong = false;
-    for _ in 0..12 {
+    for _ in 0..64 {
         let mut line = String::new();
         assert!(
             client.read_line(&mut line).unwrap() > 0,

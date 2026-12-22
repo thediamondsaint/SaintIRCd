@@ -17,7 +17,8 @@ const MAX_ACCEPT_BACKOFF: u32 = 6;
 
 const USAGE: &str = "usage: saintircd [--bind ADDR] [--port PORT] [--tls-port PORT] \
                      [--tls-cert PATH --tls-key PATH] [--generate-self-signed] \
-                     [--no-plaintext] [--max-clients N] [--max-per-address N] [--allow-public]";
+                     [--no-plaintext] [--motd PATH | --no-motd] \
+                     [--max-clients N] [--max-per-address N] [--allow-public]";
 
 /// Listening options. The daemon stays on loopback unless a non-loopback bind is
 /// requested *and* explicitly acknowledged, so public listening is never an
@@ -28,8 +29,20 @@ struct Config {
     port: u16,
     plaintext: bool,
     tls: Option<TlsConfig>,
+    motd: MotdSource,
     max_clients: usize,
     max_clients_per_address: usize,
+}
+
+/// Where the greeting's message of the day comes from.
+#[derive(Debug)]
+enum MotdSource {
+    /// The built-in halo daemon banner.
+    BuiltIn,
+    /// A file, one line per `372`.
+    File(PathBuf),
+    /// Suppressed, answered with `422`.
+    None,
 }
 
 #[derive(Debug)]
@@ -47,6 +60,7 @@ impl Default for Config {
             port: DEFAULT_PORT,
             plaintext: true,
             tls: None,
+            motd: MotdSource::BuiltIn,
             max_clients: DEFAULT_MAX_CLIENTS,
             max_clients_per_address: DEFAULT_MAX_PER_ADDRESS,
         }
@@ -97,11 +111,18 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> 
             "--tls-key" => key = Some(PathBuf::from(value()?)),
             "--generate-self-signed" => generate = true,
             "--no-plaintext" => config.plaintext = false,
+            "--motd" => config.motd = MotdSource::File(PathBuf::from(value()?)),
+            "--no-motd" => config.motd = MotdSource::None,
             "--max-clients" => config.max_clients = positive(&value()?, "--max-clients")?,
             "--max-per-address" => {
                 config.max_clients_per_address = positive(&value()?, "--max-per-address")?;
             }
             "--allow-public" => allow_public = true,
+            "--version" | "-V" => {
+                println!("{}", saintircd::branding::BANNER.trim_end());
+                println!("  {}", saintircd::branding::VERSION);
+                std::process::exit(0);
+            }
             "--help" | "-h" => return Err(USAGE.to_owned()),
             other => return Err(format!("unrecognised argument: {other}\n{USAGE}")),
         }
@@ -347,12 +368,53 @@ fn tls_server_config(tls: &TlsConfig) -> io::Result<Arc<rustls::ServerConfig>> {
     saintircd::tls::load_server_config(&tls.cert, &tls.key)
 }
 
+fn print_banner(config: &Config) {
+    println!("{}", saintircd::branding::BANNER.trim_end());
+    println!(
+        "  version    {}  ({})",
+        saintircd::branding::VERSION,
+        if cfg!(debug_assertions) {
+            "debug build"
+        } else {
+            "release build"
+        }
+    );
+    if config.plaintext {
+        println!("  plaintext  {}:{}", config.bind, config.port);
+    }
+    if let Some(tls) = &config.tls {
+        println!("  tls        {}:{}", config.bind, tls.port);
+    }
+    println!(
+        "  limits     {} clients, {} per address",
+        config.max_clients, config.max_clients_per_address
+    );
+    println!("  stop       press Ctrl+C");
+    println!();
+}
+
 fn run(config: Config) -> io::Result<()> {
+    print_banner(&config);
     let registry = Arc::new(Registry::new(
         config.max_clients,
         config.max_clients_per_address,
     ));
-    let server = saintircd::Server::default();
+    let server = match &config.motd {
+        MotdSource::BuiltIn => saintircd::Server::default(),
+        MotdSource::None => saintircd::Server::without_motd(),
+        MotdSource::File(path) => {
+            let text = std::fs::read_to_string(path).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!(
+                        "could not read the message of the day {}: {error}",
+                        path.display()
+                    ),
+                )
+            })?;
+            saintircd::Server::with_motd(text.lines().map(str::to_owned).collect())
+        }
+    };
     // A dependency-free heartbeat, so an operator can see what the daemon is
     // doing without attaching a debugger.
     {
