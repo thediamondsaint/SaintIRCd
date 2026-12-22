@@ -36,60 +36,70 @@ pub const MASCOT: &str = r#"          .-~~~~~~~~~-.
           _||_     _||_
         ~~~~~~~~~~~~~~~~~"#;
 
-/// 5x7 bitmaps, one string per pixel row, `1` for ink.
+/// Bold 6x7 bitmaps, one string per pixel row, `1` for ink.
+///
+/// The glyphs are drawn here rather than lifted from a FIGfont: the popular
+/// heavy banner fonts (`ansi_shadow`, `ansi_regular`) ship with no author or
+/// licence line at all, so their shapes are not ours to embed. What is borrowed
+/// from them is the technique — two-pixel stems for weight, plus a drop shadow.
 const GLYPHS: &[(char, [&str; 7])] = &[
     (
         'S',
         [
-            "01111", "10000", "10000", "01110", "00001", "00001", "11110",
+            "011110", "110000", "110000", "011110", "000011", "000011", "011110",
         ],
     ),
     (
         'A',
         [
-            "01110", "10001", "10001", "11111", "10001", "10001", "10001",
+            "001100", "011110", "110011", "110011", "111111", "110011", "110011",
         ],
     ),
     (
         'I',
         [
-            "11111", "00100", "00100", "00100", "00100", "00100", "11111",
+            "111111", "001100", "001100", "001100", "001100", "001100", "111111",
         ],
     ),
     (
         'N',
         [
-            "10001", "11001", "11001", "10101", "10011", "10011", "10001",
+            "110011", "111011", "111111", "110111", "110011", "110011", "110011",
         ],
     ),
     (
         'T',
         [
-            "11111", "00100", "00100", "00100", "00100", "00100", "00100",
+            "111111", "001100", "001100", "001100", "001100", "001100", "001100",
         ],
     ),
     (
         'R',
         [
-            "11110", "10001", "10001", "11110", "10100", "10010", "10001",
+            "111110", "110011", "110011", "111110", "110110", "110011", "110011",
         ],
     ),
     (
         'C',
         [
-            "01110", "10001", "10000", "10000", "10000", "10001", "01110",
+            "011111", "110000", "110000", "110000", "110000", "110000", "011111",
         ],
     ),
     (
         'D',
         [
-            "11110", "10001", "10001", "10001", "10001", "10001", "11110",
+            "111110", "110011", "110011", "110011", "110011", "110011", "111110",
         ],
     ),
 ];
 
-const BLANK: [&str; 7] = ["00000"; 7];
-const CELL: usize = 5;
+const BLANK: [&str; 7] = ["000000"; 7];
+/// Glyph width in pixels, and the blank columns between glyphs.
+const CELL: usize = 6;
+const GAP: usize = 2;
+/// The shadow drops straight down. Offsetting it right as well rounds a `D`
+/// into an `O` at a glance, because the shadow fills the notch.
+const SHADOW_ROW: usize = 1;
 
 fn glyphs(text: &str) -> Vec<[&'static str; 7]> {
     text.chars()
@@ -107,45 +117,76 @@ fn inked(rows: &[&str; 7], row: usize, column: usize) -> bool {
     rows[row].as_bytes()[column] == b'1'
 }
 
-/// Render as half blocks: two pixel rows per terminal row.
-pub fn wordmark(text: &str) -> Vec<String> {
-    let glyphs = glyphs(text);
-    let mut lines = Vec::new();
-    for band in 0..4 {
-        let (top, bottom) = (band * 2, band * 2 + 1);
-        let mut line = String::new();
-        for (index, rows) in glyphs.iter().enumerate() {
-            if index > 0 {
-                line.push(' ');
-            }
+/// Lay the glyphs out on a pixel grid, returning the ink and the shadow.
+fn canvas(text: &str) -> (Vec<Vec<bool>>, Vec<Vec<bool>>) {
+    let letters = glyphs(text);
+    let rows = 7 + SHADOW_ROW;
+    let columns = letters
+        .len()
+        .checked_mul(CELL + GAP)
+        .and_then(|width| width.checked_sub(GAP))
+        .unwrap_or(0);
+    let mut ink = vec![vec![false; columns]; rows];
+    let mut shadow = vec![vec![false; columns]; rows];
+    for (index, letter) in letters.iter().enumerate() {
+        let left = index * (CELL + GAP);
+        for row in 0..7 {
             for column in 0..CELL {
-                let up = top < 7 && inked(rows, top, column);
-                let down = bottom < 7 && inked(rows, bottom, column);
+                if inked(letter, row, column) {
+                    ink[row][column + left] = true;
+                    shadow[row + SHADOW_ROW][column + left] = true;
+                }
+            }
+        }
+    }
+    for row in 0..rows {
+        for column in 0..columns {
+            shadow[row][column] = shadow[row][column] && !ink[row][column];
+        }
+    }
+    (ink, shadow)
+}
+
+/// Render the wordmark with half blocks and a drop shadow: four terminal rows.
+pub fn wordmark(text: &str) -> Vec<String> {
+    let (ink, shadow) = canvas(text);
+    let rows = ink.len();
+    let columns = ink.first().map_or(0, Vec::len);
+    (0..rows.div_ceil(2))
+        .map(|band| {
+            let (top, bottom) = (band * 2, band * 2 + 1);
+            let mut line = String::new();
+            for column in 0..columns {
+                let up = ink[top][column];
+                let down = bottom < rows && ink[bottom][column];
+                let shaded = shadow[top][column] || (bottom < rows && shadow[bottom][column]);
                 line.push(match (up, down) {
                     (true, true) => '\u{2588}',  // full block
                     (true, false) => '\u{2580}', // upper half
                     (false, true) => '\u{2584}', // lower half
+                    // One shade per cell: a per-pixel shadow would need
+                    // one-eighth blocks and renders as a dimpled mess.
+                    (false, false) if shaded => '\u{2591}',
                     (false, false) => ' ',
                 });
             }
-        }
-        lines.push(line.trim_end().to_owned());
-    }
-    lines
+            line.trim_end().to_owned()
+        })
+        .collect()
 }
 
 /// Render with plain ASCII, for clients that mangle multi-byte characters.
 pub fn wordmark_ascii(text: &str) -> Vec<String> {
-    let glyphs = glyphs(text);
+    let letters = glyphs(text);
     (0..7)
         .map(|row| {
             let mut line = String::new();
-            for (index, rows) in glyphs.iter().enumerate() {
+            for (index, letter) in letters.iter().enumerate() {
                 if index > 0 {
-                    line.push(' ');
+                    line.push_str(&" ".repeat(GAP));
                 }
                 for column in 0..CELL {
-                    line.push(if inked(rows, row, column) { '#' } else { ' ' });
+                    line.push(if inked(letter, row, column) { '#' } else { ' ' });
                 }
             }
             line.trim_end().to_owned()
@@ -291,16 +332,40 @@ mod tests {
     fn the_wordmark_renders_every_letter_at_equal_size() {
         let mark = wordmark("SAINTIRCD");
         assert_eq!(mark.len(), 4, "four terminal rows");
-        // Nine glyphs, five columns each, one column between them.
+        // Nine glyphs, one blank column run between them, plus the shadow row.
         let widest = mark.iter().map(|row| columns(row)).max().unwrap();
-        assert!(widest <= 9 * CELL + 8, "unexpected width: {widest}");
+        assert_eq!(widest, 9 * CELL + 8 * GAP, "unexpected width: {widest}");
         assert!(
             mark.iter().any(|row| row.contains('\u{2588}')),
             "the wordmark must have solid strokes"
         );
+        assert!(
+            mark.iter().any(|row| row.contains('\u{2591}')),
+            "the drop shadow is missing"
+        );
         // A glyph that is missing renders as blank space instead of panicking.
         assert_eq!(wordmark("").len(), 4);
         assert!(wordmark("Z").iter().all(|row| row.trim().is_empty()));
+    }
+
+    /// Every letter must be distinguishable from every other, which is not
+    /// something a human eye catches reliably at this size.
+    #[test]
+    fn no_two_distinct_letters_share_a_shape() {
+        // The wordmark repeats a letter (the second I), so compare distinct
+        // glyphs rather than every pair of positions.
+        let mut letters: Vec<char> = "SAINTIRCD".chars().collect();
+        letters.sort_unstable();
+        letters.dedup();
+        for (index, first) in letters.iter().enumerate() {
+            for second in letters.iter().skip(index + 1) {
+                assert_ne!(
+                    glyphs(&first.to_string()),
+                    glyphs(&second.to_string()),
+                    "{first} and {second} render identically"
+                );
+            }
+        }
     }
 
     #[test]
@@ -308,10 +373,12 @@ mod tests {
         let mark = wordmark_ascii("SAINTIRCD");
         assert_eq!(mark.len(), 7);
         assert!(mark.iter().all(|row| row.is_ascii()));
+        assert!(
+            mark.iter().any(|row| row.contains("###")),
+            "no ink in the fallback"
+        );
     }
 
-    /// The imp's ink must start at the same column as the wordmark's, so the
-    /// banner reads as one object rather than three ragged ones.
     #[test]
     fn the_banner_shares_one_left_edge() {
         let banner = banner(false);
