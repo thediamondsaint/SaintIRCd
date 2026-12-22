@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod hub;
 mod protocol;
+mod server_queries;
 use hub::Hub;
 use protocol::parse_client;
 
@@ -49,6 +50,8 @@ struct Registration<'a> {
     registered: bool,
     cap_pending: bool,
     cap_notify: bool,
+    cap_302: bool,
+    multi_prefix: bool,
 }
 
 impl Registration<'_> {
@@ -87,23 +90,54 @@ impl Registration<'_> {
         };
         if sub.eq_ignore_ascii_case(b"LS") {
             self.cap_pending |= !self.registered;
-            self.cap_notify |= params
+            self.cap_302 |= params
                 .get(1)
                 .and_then(|v| std::str::from_utf8(v).ok())
                 .and_then(|v| v.parse::<u32>().ok())
                 .is_some_and(|v| v >= 302);
-            self.cap_reply("LS", b"");
+            self.cap_notify |= self.cap_302;
+            self.cap_reply("LS", b"multi-prefix cap-notify");
         } else if sub.eq_ignore_ascii_case(b"LIST") {
-            self.cap_reply("LIST", b"");
+            self.cap_reply(
+                "LIST",
+                match (self.multi_prefix, self.cap_notify) {
+                    (true, true) => b"multi-prefix cap-notify",
+                    (true, false) => b"multi-prefix",
+                    (false, true) => b"cap-notify",
+                    (false, false) => b"",
+                },
+            );
         } else if sub.eq_ignore_ascii_case(b"REQ") {
             self.cap_pending |= !self.registered;
-            if let Some(request) = params.get(1) {
-                let action = if self.cap_notify && *request == b"cap-notify" {
-                    "ACK"
+            if let [_, request] = params {
+                let mut multi = self.multi_prefix;
+                let mut notify = self.cap_notify;
+                let mut capabilities = request
+                    .split(|&byte| byte == b' ')
+                    .filter(|token| !token.is_empty())
+                    .peekable();
+                let valid = capabilities.peek().is_some()
+                    && capabilities.all(|token| {
+                        match token {
+                            b"multi-prefix" => multi = true,
+                            b"-multi-prefix" => multi = false,
+                            b"cap-notify" => notify = true,
+                            b"-cap-notify" if !self.cap_302 => notify = false,
+                            _ => return false,
+                        }
+                        true
+                    });
+                if valid
+                    && request.len()
+                        <= MAX_LINE_BYTES
+                            - (SERVER.len() + self.target().len() + b": CAP  ACK :\r\n".len())
+                {
+                    self.multi_prefix = multi;
+                    self.cap_notify = notify;
+                    self.cap_reply("ACK", request);
                 } else {
-                    "NAK"
-                };
-                self.cap_reply(action, request);
+                    self.cap_reply("NAK", request);
+                }
             } else {
                 self.numeric(461, "CAP :Not enough parameters");
             }
@@ -146,8 +180,8 @@ impl Registration<'_> {
             3,
             &format!(":This server was started at Unix time {started}"),
         );
-        self.numeric(4, &format!("{SERVER} {VERSION} - imntov ov"));
-        self.numeric(5, "CASEMAPPING=rfc1459 CHANTYPES=# NICKLEN=9 CHANNELLEN=50 TOPICLEN=350 PREFIX=(ov)@+ CHANMODES=,,,imnt MODES=1 :are supported by this server");
+        self.numeric(4, &format!("{SERVER} {VERSION} - biklmntov ov"));
+        self.numeric(5, "CASEMAPPING=rfc1459 CHANTYPES=# NICKLEN=9 CHANNELLEN=50 TOPICLEN=350 PREFIX=(ov)@+ CHANMODES=b,k,l,imnt MODES=1 MAXLIST=b:32 :are supported by this server");
         self.lusers(counts.0, counts.1);
         self.numeric(422, ":MOTD File is missing");
     }
@@ -229,6 +263,7 @@ struct State {
     ids: AtomicU64,
     shared: Mutex<Shared>,
     started: SystemTime,
+    uptime: Instant,
     registration_timeout: Duration,
     idle_timeout: Duration,
     pong_timeout: Duration,
@@ -240,6 +275,7 @@ impl Default for State {
             ids: AtomicU64::new(0),
             shared: Mutex::default(),
             started: SystemTime::now(),
+            uptime: Instant::now(),
             registration_timeout: Duration::from_secs(60),
             idle_timeout: Duration::from_secs(120),
             pong_timeout: Duration::from_secs(30),
@@ -367,6 +403,8 @@ fn serve(server: &State, stream: TcpStream, out: Output) -> io::Result<()> {
         registered: false,
         cap_pending: false,
         cap_notify: false,
+        cap_302: false,
+        multi_prefix: false,
     };
     let mut deadline = Instant::now() + server.registration_timeout;
     let mut sequence = 0_u64;
@@ -470,6 +508,12 @@ fn serve(server: &State, stream: TcpStream, out: Output) -> io::Result<()> {
             );
             reg.out.offer(b"ERROR :Closing Link\r\n");
             return Ok(());
+        } else if let Some(query) = server_queries::Query::parse(command) {
+            if reg.registered {
+                query.reply(&reg, params);
+            } else {
+                reg.numeric(451, ":You have not registered");
+            }
         } else if [
             b"JOIN".as_slice(),
             b"PRIVMSG",
@@ -605,7 +649,7 @@ fn chat(reg: &Registration<'_>, prefix: &str, command: &[u8], params: &[&[u8]]) 
         match params {
             [name] if valid_channel(name) => {
                 let name = ascii(name);
-                if let Some((display, modes)) = hub.channel_modes(name) {
+                if let Some((display, modes)) = hub.channel_modes(reg.id, name) {
                     reg.numeric(324, &format!("{display} {modes}"));
                 } else {
                     reg.numeric(403, &format!("{name} :No such channel"));
@@ -619,7 +663,7 @@ fn chat(reg: &Registration<'_>, prefix: &str, command: &[u8], params: &[&[u8]]) 
                 if params.len() <= 3
                     && valid_channel(name)
                     && mode.is_ascii()
-                    && params.get(2).is_none_or(|nick| valid_nick(nick)) =>
+                    && params.get(2).is_none_or(|argument| argument.is_ascii()) =>
             {
                 if let Err((code, args)) = hub.change_mode(
                     reg.id,
@@ -636,11 +680,11 @@ fn chat(reg: &Registration<'_>, prefix: &str, command: &[u8], params: &[&[u8]]) 
         }
     } else if command.eq_ignore_ascii_case(b"NAMES") {
         match params {
-            [] => hub.names(reg.id, "*"),
+            [] => hub.names(reg.id, "*", reg.multi_prefix),
             [names] => match channel_list(names) {
                 Some(channels) => {
                     for name in channels {
-                        hub.names(reg.id, name);
+                        hub.names(reg.id, name, reg.multi_prefix);
                     }
                 }
                 None => reg.numeric(461, "NAMES :Expected a channel list"),
@@ -649,19 +693,19 @@ fn chat(reg: &Registration<'_>, prefix: &str, command: &[u8], params: &[&[u8]]) 
         }
     } else if command.eq_ignore_ascii_case(b"WHO") {
         match params {
-            [] => hub.who(reg.id, "0"),
+            [] => hub.who(reg.id, "0", reg.multi_prefix),
             [mask] if valid_channel(mask) || valid_nick(mask) || matches!(*mask, b"0" | b"*") => {
-                hub.who(reg.id, ascii(mask))
+                hub.who(reg.id, ascii(mask), reg.multi_prefix)
             }
             _ => reg.numeric(461, "WHO :Expected one channel or nickname"),
         }
     } else if command.eq_ignore_ascii_case(b"WHOIS") {
         match params {
-            [nick] if valid_nick(nick) => hub.whois(reg.id, ascii(nick)),
+            [nick] if valid_nick(nick) => hub.whois(reg.id, ascii(nick), reg.multi_prefix),
             [server, nick]
                 if server.eq_ignore_ascii_case(SERVER.as_bytes()) && valid_nick(nick) =>
             {
-                hub.whois(reg.id, ascii(nick))
+                hub.whois(reg.id, ascii(nick), reg.multi_prefix)
             }
             [] => reg.numeric(431, ":No nickname given"),
             _ => reg.numeric(461, "WHOIS :Expected one local nickname"),
@@ -716,14 +760,21 @@ fn chat(reg: &Registration<'_>, prefix: &str, command: &[u8], params: &[&[u8]]) 
     } else if command.eq_ignore_ascii_case(b"JOIN") {
         match params {
             [b"0"] => hub.part_all(reg.id, prefix),
-            [names] => {
+            [names, ..] if params.len() <= 2 => {
                 if let Some(channels) = channel_list(names) {
+                    let mut keys = params
+                        .get(1)
+                        .into_iter()
+                        .flat_map(|keys| keys.split(|&b| b == b','));
                     for name in channels {
-                        if let Err(code) = hub.join(reg.id, prefix, name) {
-                            let text = if code == 473 {
-                                "Cannot join channel (+i)"
-                            } else {
-                                "Too many channels"
+                        let key = keys.next().filter(|key| !key.is_empty());
+                        if let Err(code) = hub.join(reg.id, prefix, name, key, reg.multi_prefix) {
+                            let text = match code {
+                                471 => "Cannot join channel (+l)",
+                                473 => "Cannot join channel (+i)",
+                                474 => "Cannot join channel (+b)",
+                                475 => "Cannot join channel (+k)",
+                                _ => "Too many channels",
                             };
                             reg.numeric(code, &format!("{name} :{text}"));
                         }

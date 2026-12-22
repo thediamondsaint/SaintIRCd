@@ -11,7 +11,7 @@ Use **RFC 2812** as the client-wire baseline. It is Informational and updates **
 | RFC 2812 §2.3 specifies one ASCII space separator; RFC 1459 §2.3 permits repeated ASCII spaces.[1][2] | Emit one space; tolerate repeated separators on input as a compatibility choice. Do not collapse spaces inside the trailing parameter. |
 | RFC 2812 §§2.3–2.4: a prefix denotes origin; server numerics carry a sender prefix, three-digit code and reply target.[1] | Derive origin from the connection. Ignore a command with a spoofed prefix. Serialize `:<server> <numeric> <target> ...`; use the current nickname or `*` before one is set, as a project convention. |
 
-**Existing PING milestone:** RFC 2812 §§3.7.2–3.7.3 specify `PING <server1> [<server2>]`, `PONG <server> [<server2>]`, prompt replies, and idle keepalive behavior.[1] The present one-token echo is a loopback test subset; it does not implement server-originated keepalives, forwarding, or the RFC's full server-name semantics.
+**PING milestone:** RFC 2812 §§3.7.2–3.7.3 specify `PING <server1> [<server2>]`, `PONG <server> [<server2>]`, prompt replies, and idle keepalive behavior.[1] SaintIRCd echoes client tokens and sends its own idle probes. It does not implement forwarding or the RFC's full server-name semantics.
 
 ## 2. Registration — core implemented
 
@@ -26,7 +26,7 @@ Use **RFC 2812** as the client-wire baseline. It is Informational and updates **
 
 ## 3. Two-client channel chat — basic flow implemented
 
-**Current additions:** the [interoperability profile](irc-interop.md) describes server keepalive, read-only `MODE`, standalone `NAMES`, `WHO`/`WHOIS`, presence, and comma-separated lists. The table below preserves the original first-chat slice boundaries; limits such as a single `JOIN` or `PRIVMSG` target describe that slice, not current behavior.
+**Current additions:** the [interoperability profile](irc-interop.md#current-support-and-gaps) lists current `MODE`, `JOIN` with keys, IRCv3 capability negotiation, client queries, and comma-separated lists. The table below preserves the original first-chat slice boundaries; limits such as a single `JOIN` or `PRIVMSG` target describe that slice, not current behavior.
 
 | Command or event | Extracted rule and chosen scope |
 | --- | --- |

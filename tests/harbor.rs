@@ -31,6 +31,56 @@ fn line(client: &mut BufReader<TcpStream>) -> String {
 }
 
 #[test]
+fn local_server_queries_and_nickname_history() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let mut client = connect(&listener);
+    let (socket, _) = listener.accept().unwrap();
+    let worker = thread::spawn(move || saintircd::serve_connection(socket));
+    send(
+        &mut client,
+        "NICK First\r\nUSER sailor 0 * :Local Sailor\r\n",
+    );
+    assert!(line(&mut client).contains(" 001 First "));
+    greeting_tail(&mut client, "First");
+    send(
+        &mut client,
+        "NICK Second\r\nWHOWAS first 0 *.local\r\nWHOWAS Missing\r\nTIME\r\nTIME *.LOCAL\r\nTIME other.*\r\nLINKS *.local\r\nLINKS other.*\r\nINFO\r\nADMIN\r\nSTATS u\r\n",
+    );
+    for expected in [
+        " NICK :Second",
+        " 314 Second First sailor localhost * :Local Sailor",
+        " 312 Second First saintircd.local :",
+        " 369 Second first ",
+        " 406 Second Missing ",
+        " 369 Second Missing ",
+        " 391 Second saintircd.local :",
+        " 391 Second saintircd.local :",
+        " 402 Second other.* ",
+        " 364 Second saintircd.local saintircd.local :0 SaintIRCd",
+        " 365 Second *.local ",
+        " 365 Second other.* ",
+        " 371 Second :",
+        " 374 Second :",
+        " 256 Second saintircd.local :",
+        " 257 Second :",
+        " 258 Second :",
+        " 259 Second :",
+        " 242 Second :Server Up",
+        " 219 Second u ",
+    ] {
+        let actual = line(&mut client);
+        assert!(
+            actual.contains(expected),
+            "expected {expected:?}, got {actual:?}"
+        );
+    }
+    send(&mut client, "QUIT\r\n");
+    assert!(line(&mut client).starts_with("ERROR"));
+    drop(client);
+    worker.join().unwrap().unwrap();
+}
+
+#[test]
 fn channel_operators_control_modes_invitations_voice_and_kicks() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let server = saintircd::Server::default();
@@ -114,9 +164,70 @@ fn channel_operators_control_modes_invitations_voice_and_kicks() {
     }
     send(&mut a, "KICK #room Guest\r\n");
     assert!(line(&mut a).contains(" 482 Keeper #room "));
+    send(
+        &mut b,
+        "MODE #room +k harbor-key\r\nMODE #room +l 1\r\nMODE #room +b keeper!*@*\r\n",
+    );
+    for mode in ["+k harbor-key", "+l 1", "+b keeper!*@*"] {
+        for peer in [&mut a, &mut b] {
+            assert!(line(peer).contains(&format!(" MODE #Room {mode}")));
+        }
+    }
+    send(
+        &mut a,
+        "MODE #room +b\r\nMODE #room\r\nPART #room\r\nJOIN #room harbor-key\r\n",
+    );
+    assert!(line(&mut a).contains(" 367 Keeper #Room keeper!*@*"));
+    assert!(line(&mut a).contains(" 368 Keeper #Room "));
+    assert!(line(&mut a).contains(" 324 Keeper #Room +klmnt * 1"));
+    assert!(line(&mut a).contains(" PART #Room"));
+    assert!(line(&mut b).contains(" PART #Room"));
+    assert!(line(&mut a).contains(" 474 Keeper #room "));
+    send(&mut b, "MODE #room -b KEEPER!*@*\r\n");
+    assert!(line(&mut b).contains(" MODE #Room -b keeper!*@*"));
+    send(&mut a, "JOIN #room harbor-key\r\n");
+    assert!(line(&mut a).contains(" 471 Keeper #room "));
+    send(&mut a, "MODE #room\r\nMODE #room +b\r\n");
+    assert!(line(&mut a).contains(" 324 Keeper #Room +kmnt *\r\n"));
+    assert!(line(&mut a).contains(" 442 Keeper #Room "));
+    send(&mut b, "MODE #room -l\r\n");
+    assert!(line(&mut b).contains(" MODE #Room -l"));
+    send(&mut a, "JOIN #room wrong-key\r\n");
+    assert!(line(&mut a).contains(" 475 Keeper #room "));
+    send(&mut a, "JOIN #room harbor-key\r\n");
+    assert!(line(&mut a).contains(" JOIN #Room"));
+    assert!(line(&mut b).contains(" JOIN #Room"));
+    assert!(line(&mut a).contains(" :Keeper @Guest"));
+    assert!(line(&mut a).contains(" 366 Keeper #Room"));
+    send(&mut b, "MODE #room +i\r\nMODE #room +b Keeper!*@*\r\n");
+    for peer in [&mut a, &mut b] {
+        assert!(line(peer).contains(" MODE #Room +i"));
+        assert!(line(peer).contains(" MODE #Room +b Keeper!*@*"));
+    }
+    send(&mut a, "PART #room\r\n");
+    for peer in [&mut a, &mut b] {
+        assert!(line(peer).contains(" PART #Room"));
+    }
+    send(&mut b, "INVITE Keeper #room\r\n");
+    assert!(line(&mut b).contains(" 341 Guest Keeper #Room"));
+    assert!(line(&mut a).contains(" INVITE Keeper :#Room"));
+    send(&mut a, "JOIN #side,#room ,Harbor-key\r\n");
+    assert!(line(&mut a).contains(" JOIN #side"));
+    assert!(line(&mut a).contains(" 353 Keeper = #side :@Keeper"));
+    assert!(line(&mut a).contains(" 366 Keeper #side"));
+    assert!(line(&mut a).contains(" 475 Keeper #room "));
+    send(&mut a, "JOIN #side,#room ,harbor-key\r\n");
+    assert!(line(&mut a).contains(" JOIN #Room"));
+    assert!(line(&mut b).contains(" JOIN #Room"));
+    assert!(line(&mut a).contains(" 353 Keeper = #Room"));
+    assert!(line(&mut a).contains(" 366 Keeper #Room"));
     drop(b);
     wb.join().unwrap().unwrap();
     assert!(line(&mut a).contains(" QUIT "));
+    send(&mut a, "WHOWAS guest\r\n");
+    assert!(line(&mut a).contains(" 314 Keeper Guest Guest localhost * :Test User"));
+    assert!(line(&mut a).contains(" 312 Keeper Guest saintircd.local :"));
+    assert!(line(&mut a).contains(" 369 Keeper guest "));
     drop(a);
     wa.join().unwrap().unwrap();
 }
@@ -201,7 +312,10 @@ fn unfinished_cap_registration_expires_even_after_traffic() {
         &mut client,
         "CAP LS 302\r\nNICK Waiting\r\nUSER wait 0 * :Waiting\r\nPING :test\r\n",
     );
-    assert_eq!(line(&mut client), ":saintircd.local CAP * LS :\r\n");
+    assert_eq!(
+        line(&mut client),
+        ":saintircd.local CAP * LS :multi-prefix cap-notify\r\n"
+    );
     assert_eq!(line(&mut client), "PONG :test\r\n");
     assert_eq!(line(&mut client), "ERROR :Registration timeout\r\n");
     assert_eq!(client.read_line(&mut String::new()).unwrap(), 0);
@@ -218,7 +332,10 @@ fn cap_delays_welcome_and_reports_unsupported_capabilities() {
         &mut client,
         "CAP LS 302\r\nNICK Modern\r\nUSER modern 0 * :Modern Client\r\nCAP REQ :sasl message-tags\r\nPING :waiting\r\n",
     );
-    assert_eq!(line(&mut client), ":saintircd.local CAP * LS :\r\n");
+    assert_eq!(
+        line(&mut client),
+        ":saintircd.local CAP * LS :multi-prefix cap-notify\r\n"
+    );
     assert_eq!(
         line(&mut client),
         ":saintircd.local CAP Modern NAK :sasl message-tags\r\n"
@@ -228,6 +345,39 @@ fn cap_delays_welcome_and_reports_unsupported_capabilities() {
     assert!(line(&mut client).starts_with(":saintircd.local 001 Modern "));
     greeting_tail(&mut client, "Modern");
     assert_eq!(line(&mut client), "PONG :ready\r\n");
+    send(
+        &mut client,
+        "JOIN #Room\r\nMODE #Room +v Modern\r\nCAP REQ :multi-prefix sasl\r\nNAMES #Room\r\nCAP REQ :multi-prefix\r\nCAP LIST\r\nNAMES #Room\r\nWHO #Room\r\nWHOIS Modern\r\nCAP REQ :-multi-prefix -cap-notify\r\nCAP REQ :-multi-prefix\r\nNAMES #Room\r\n",
+    );
+    for expected in [
+        " JOIN #Room",
+        " 353 Modern = #Room :@Modern",
+        " 366 Modern #Room",
+        " MODE #Room +v Modern",
+        " CAP Modern NAK :multi-prefix sasl",
+        " 353 Modern = #Room :@Modern",
+        " 366 Modern #Room",
+        " CAP Modern ACK :multi-prefix",
+        " CAP Modern LIST :multi-prefix cap-notify",
+        " 353 Modern = #Room :@+Modern",
+        " 366 Modern #Room",
+        " Modern H@+ :",
+        " 315 Modern #Room",
+        " 311 Modern Modern ",
+        " 312 Modern Modern ",
+        " 319 Modern Modern :@+#Room",
+        " 318 Modern Modern ",
+        " CAP Modern NAK :-multi-prefix -cap-notify",
+        " CAP Modern ACK :-multi-prefix",
+        " 353 Modern = #Room :@Modern",
+        " 366 Modern #Room",
+    ] {
+        let actual = line(&mut client);
+        assert!(
+            actual.contains(expected),
+            "expected {expected:?}, got {actual:?}"
+        );
+    }
     drop(client);
     worker.join().unwrap().unwrap();
 }

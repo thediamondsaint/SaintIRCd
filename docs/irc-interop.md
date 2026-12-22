@@ -23,13 +23,15 @@ The loopback smoke test against two Harbor connection instances covered `001`, `
 
 Implemented and wire-tested: CAP negotiation pauses registration, rejects unsupported requests, and releases a single welcome sequence on `CAP END`. Legacy registration does not wait for CAP. The greeting sends `001`–`005`, `251`/`254`/`255`, then `422`. `NOTICE`, presence, and bounded channel/recipient lists work on loopback. `WHO` supports exact channels or nicks and an all-users query, not arbitrary masks; `WHOIS` handles one local nick.
 
-**Channel moderation profile:** `MODE` queries show current channel flags. The room creator gets `@`; operators can give or revoke `+o` and `+v`, change `+i`/`+m`/`+t` one at a time, and `KICK` a member. `+n` remains fixed. Invitations for `+i` rooms are issued by an operator, consumed on join, and attached to a connection rather than a nickname. Nick changes preserve roles; PART, KICK, and disconnect remove them. Roles in a nonempty room are not reassigned automatically. Harbor's desktop smoke test verified the roster marker, KICK updating both windows, and rejoining an open room. Wire tests also cover authorization, voice, invitation reuse, and topic locks. Ban lists and channel keys are not implemented.
+**Channel moderation profile:** The creator gets `@`. Operators can give or revoke `+o` and `+v`, change `+i`/`+m`/`+t`, and `KICK` a member. `+n` remains fixed; MODE changes one flag at a time. Invitations for `+i` rooms are issued by an operator, consumed only on successful JOIN, and attached to a connection. Nick changes preserve roles; PART, KICK, and disconnect remove them. Roles in a nonempty room are not reassigned automatically. Harbor's desktop smoke test verified the roster marker, KICK updating both windows, and rejoining an open room.
+
+**Channel access controls:** `+b` holds up to 32 `nick!user@host` masks per room, with `*` and `?` wildcards and RFC1459 case folding. `MODE #room +b` lists masks with `367`/`368` for members only. An operator invitation can override a ban or `+i` for one successful JOIN, but not a key or a member limit. Banned members still cannot send unless voiced or opped.[3] `+l` sets a limit of 1–32, visible in `324` only to members; `-l` takes no argument. `+k` sets a case-sensitive key, masked in `324` but visible to existing members in the key-setting MODE broadcast. Clear it with `-k` before setting a replacement (`+k` returns `467` if one is already set).[1] Keys are not a substitute for transport security. `JOIN #one,#two key1,key2` uses positional keys; empty entries skip a key. JOIN sends `471`, `473`, `474`, or `475` for a full, invite-only, banned, or keyed rejection respectively.
 
 Tested clients: Harbor desktop and two sessions of Python `irc` 20.5.0. The independent library exercised registration, joining, `MODE`/`WHO`/`WHOIS`, chat, notices, `PART`, and `QUIT`. It is not a second desktop client. Socket tests exercise the 60-second registration policy and the 120-second idle/30-second PONG policy with shorter test timers. The server keeps partial lines across an idle probe and drops stale sessions when a matching PONG does not arrive.
 
 - **Greeting:** Emit `001`, `002`, `003`, `004`, then at least one `005 RPL_ISUPPORT`; finish with `422 ERR_NOMOTD` if no message of the day is configured, or `375`, one or more `372`, then `376`. Modern IRC also recommends a LUSERS response, which SaintIRCd now sends.[4] RFC 2812 calls `005` `RPL_BOUNCE`; use the modern `005 ISUPPORT` meaning, not both.[1][4]
 - **Feature advertisement:** Advertise values that match the implementation, e.g. `CASEMAPPING=rfc1459 CHANTYPES=# NICKLEN=9`. Align prefix and mode declarations with actual behavior; don't advertise operator/voice machinery or optional commands we don't ship. The case mapping here folds `^` and `~` too; it is not `rfc1459-strict`.[4]
-- **CAP handshake only, no optional feature set yet:** When implementing CAP, test legacy registration (no CAP) separately from a client sending `CAP LS 302`. Respond with an empty capability list if none are offered, collect `NICK`/`USER` while registration is paused, and send the welcome only after `CAP END`. `LIST` lists enabled capabilities, `REQ` for an unsupported set returns `NAK`, and 302 has built-in `cap-notify` semantics that must be accounted for before claiming support.[5] No SASL, tags, or additional capabilities in this milestone.
+- **CAP handshake:** `CAP LS` offers `multi-prefix` and `cap-notify`. `CAP LIST` reports enabled capabilities; `CAP REQ` changes the requested set as a unit or sends `NAK`. With CAP 302, `cap-notify` is enabled implicitly; there are no runtime capability additions or removals to signal.[5] Opt-in `multi-prefix` shows all applicable roles in descending rank in `NAMES`, channel `WHO`, and `WHOIS` channel lists.[6] No SASL or tags.
 - **Keepalive:** Modern client PING carries a nonempty token; a server PONG carries its server name and that same token. For server-originated PING, accept the client-side `PONG <token>` form and close stale sessions when the matching token does not arrive by the deadline.[4] Keep the current bare echo test for the first milestone; update the wire expectation consciously when the server starts sending the server parameter.
 - **Client smoke test:** Use two local connections with TLS disabled, join the same room, exchange a message in each direction, and verify that each client displays the other in the member list, removes it on PART/QUIT, and can reconnect. Capture the wire log to decide whether the chosen client needs `MODE` queries (`324`/optional `329`), explicit `NAMES`, `WHO`, or other commands beyond the initial scope.[4] Do not mark compatibility verified from raw TCP tests alone.
 
@@ -62,9 +64,21 @@ A< ERROR :Closing Link
 B< :Rust[!alice@localhost QUIT :Quit: done
 ```
 
-For `353`, assert membership as a set, not a particular order. The fixture intentionally shows no channel status prefixes because mode support is deferred. For the CAP pass, send `CAP LS 302`, then `NICK` and `USER`, assert an empty `CAP * LS :` reply (with the server prefix) and no `001` before `CAP END`, then check the greeting and MOTD completion order.[4][5]
+For `353`, assert membership as a set, not a particular order. This historical fixture predates channel role support. For the current CAP pass, assert that `CAP LS 302` lists `multi-prefix` and `cap-notify`, with no `001` before `CAP END`, then check the greeting and MOTD completion order.[4][5]
 
-**Not required for this target:** public binding, TLS, password authentication, federation, services, operator privileges, channel mode changes and keys, persistence, IRCv3 message tags, or comprehensive client compatibility. Public deployment is a separate engineering milestone, not a configuration toggle for these fixtures.
+## Current support and gaps
+
+| Area | Available on loopback | Incomplete or not implemented |
+| --- | --- | --- |
+| Connection and registration | `CAP`, `NICK`, `USER`, `QUIT`, `PING`, `PONG`, server `ERROR`, welcome and keepalive | `PASS`, TLS, SASL, account identity; no forwarded PING/PONG |
+| Chat and channels | `PRIVMSG`, `NOTICE`, `JOIN`, `PART`, `TOPIC`, `NAMES`, `LIST`, `INVITE`, `KICK`, channel `MODE` | Only `#` channels; no multi-flag MODE, user-mode changes, secret/private channels, ban exceptions, or invite exceptions |
+| Presence and server queries | `AWAY`, `ISON`, `USERHOST`, `WHO`, `WHOIS`, `WHOWAS`, `MOTD`, `LUSERS`, `VERSION`, `TIME`, `INFO`, `ADMIN`, `LINKS`, `STATS u` | WHO masks and multi-target WHOIS not implemented; no MOTD file, only local routing, no STATS selectors other than uptime. `WHOWAS` keeps 128 departures/renames in RAM and returns at most eight records per nick for up to eight nicks. |
+| Services, operator, and federation | Single server only | `OPER`, `KILL`, `CONNECT`, `SQUIT`, `TRACE`, `SERVICE`, `SERVLIST`, `SQUERY`, server links; no operator accounts |
+| IRCv3 and extras | CAP negotiation, static `cap-notify`, opt-in `multi-prefix` | Tags, most optional capabilities, and persistent state; file transfers deferred |
+
+`WHOWAS` is readable by any registered client. It returns the former nickname, user-provided username and real name, synthesized `localhost` host, and last-seen time. An omitted or nonpositive count requests the maximum retained results, subject to the per-query cap.[1] Nickname history is cleared when the daemon stops.
+
+Public deployment is a separate engineering milestone, not a configuration toggle for these fixtures. The public GitHub Pages site does not host an IRC daemon.
 
 ## Sources
 
@@ -73,3 +87,4 @@ For `353`, assert membership as a set, not a particular order. The fixture inten
 [3] https://www.rfc-editor.org/rfc/rfc2811.txt
 [4] https://modern.ircdocs.horse
 [5] https://ircv3.net/specs/extensions/capability-negotiation.html
+[6] https://ircv3.net/specs/extensions/multi-prefix.html

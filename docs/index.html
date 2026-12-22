@@ -43,7 +43,8 @@ SaintIRCd listening on 127.0.0.1:6667
       <li><span class="state">Verified</span><div><strong>Channel topics</strong><p>Harbor displays topics in the browser and on join, and updates them live when a member sets or clears one.</p></div></li>
       <li><span class="state">Verified</span><div><strong>Client handshake</strong><p>Wire tests cover the basic IRCv3 CAP exchange and welcome numerics. The Harbor desktop regression still passes.</p></div></li>
       <li><span class="state">Verified</span><div><strong>Broader client compatibility</strong><p>Keepalive, client queries, notices, presence, and channel lists. An independent Python IRC client library joined rooms, queried users, and exchanged messages against the server.</p></div></li>
-      <li><span class="state">Verified</span><div><strong>Channel moderation</strong><p>Operators can set room modes, invite, grant voice, and kick. Harbor shows the operator marker and updates both member lists on a kick.</p></div></li>
+      <li><span class="state">Verified</span><div><strong>Channel moderation and access</strong><p>Operators can invite, grant voice, kick, and set ban masks, room keys, or member limits. Harbor shows the operator marker and updates both member lists on a kick; wire tests check why restricted joins are rejected.</p></div></li>
+      <li><span class="state">Verified</span><div><strong>IRCv3 multi-prefix and local queries</strong><p>Opt-in clients can see operator and voice status together. TIME, INFO, ADMIN, LINKS, uptime STATS, and short nickname history are available on the local daemon.</p></div></li>
     </ol>
   </div></section>
 </main>

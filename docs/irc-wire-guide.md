@@ -31,7 +31,7 @@ See the [current interoperability profile](irc-interop.md) for `NOTICE`, `WHO`, 
 
 ## Update: channel moderation
 
-The first member of a new room gets operator status. `NAMES`, channel `WHO`, and `WHOIS` now show the corresponding role prefix. In-memory room permissions cover `+o`, `+v`, `+i`, `+m`, `+t`, and operator-only `KICK`. See the current moderation profile above for scope and behavior; the older wire examples below predate role prefixes.
+The first member of a new room gets operator status. IRCv3 clients that request `multi-prefix` see both roles (`@+Nick`) in `NAMES`, channel `WHO`, and the channel list in `WHOIS`; legacy clients see only `@Nick`. Operators can set bans (`+b`), a room key (`+k`), and a member limit (`+l`) alongside `+o`, `+v`, `+i`, `+m`, and `+t`. For example, `JOIN #Rust` can return `475` if the room has a key; retry with `JOIN #Rust <key>`. A successful join sends the usual JOIN and roster. See the [current interoperability profile](irc-interop.md#current-support-and-gaps); the historical examples below predate role prefixes.
 
 ## 0. How to read this guide
 
