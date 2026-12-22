@@ -65,7 +65,7 @@ Harbor connects over TLS too: point it at the TLS port with **TLS on** once its 
 
 **Admission limits:** 32 sessions overall and 4 per source address by default, so one host cannot take every slot by opening connections in a loop. A refused connection is closed immediately, before a session thread starts, and the reason is logged.
 
-**Outbound limits:** a session that stops reading is closed once its outbound queue (64 batches) or its unacknowledged byte budget (1 MiB) is exceeded, with the reason logged and counted. The daemon also logs a counters line every 60 seconds while running.
+**Outbound limits:** a session that stops reading is closed once its outbound queue (512 batches) or its unacknowledged byte budget (1 MiB) is exceeded, with the reason logged and counted. The daemon also logs a counters line every 60 seconds while running.
 
 **Rate limits:** each session may burst 60 inbound commands and then sustains 20 per second; a client past that is sent `ERROR :Excess flood` and disconnected, with the count reported. The idle timer still ends a session that stalls while holding a slot.
 

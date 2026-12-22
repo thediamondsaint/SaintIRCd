@@ -20,7 +20,13 @@ use protocol::parse_client;
 const MAX_LINE_BYTES: usize = 512;
 const SERVER: &str = "saintircd.local";
 const VERSION: &str = branding::VERSION;
-const QUEUE_DEPTH: usize = 64;
+/// How many outbound batches may be pending before a slow client is dropped.
+///
+/// This is a burst allowance, not the memory bound: `MAX_QUEUED_BYTES` is what
+/// actually caps memory per session. A shallow value here drops ordinary clients
+/// on a busy channel or a loaded machine, where the writer thread can be
+/// descheduled for long enough to queue several dozen small frames.
+const QUEUE_DEPTH: usize = 512;
 /// Default socket write timeout applied to every served connection.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Per-session ceiling on unacknowledged outbound bytes. The queue length bound
