@@ -17,7 +17,7 @@ const MAX_ACCEPT_BACKOFF: u32 = 6;
 
 const USAGE: &str = "usage: saintircd [--bind ADDR] [--port PORT] [--tls-port PORT] \
                      [--tls-cert PATH --tls-key PATH] [--generate-self-signed] \
-                     [--no-plaintext] [--motd PATH | --no-motd] \
+                     [--no-plaintext] [--motd PATH | --no-motd] [--plain-art] \
                      [--max-clients N] [--max-per-address N] [--allow-public]";
 
 /// Listening options. The daemon stays on loopback unless a non-loopback bind is
@@ -30,6 +30,7 @@ struct Config {
     plaintext: bool,
     tls: Option<TlsConfig>,
     motd: MotdSource,
+    plain_art: bool,
     max_clients: usize,
     max_clients_per_address: usize,
 }
@@ -61,6 +62,7 @@ impl Default for Config {
             plaintext: true,
             tls: None,
             motd: MotdSource::BuiltIn,
+            plain_art: false,
             max_clients: DEFAULT_MAX_CLIENTS,
             max_clients_per_address: DEFAULT_MAX_PER_ADDRESS,
         }
@@ -120,13 +122,16 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> 
             "--no-plaintext" => config.plaintext = false,
             "--motd" => config.motd = MotdSource::File(PathBuf::from(value()?)),
             "--no-motd" => config.motd = MotdSource::None,
+            "--plain-art" => config.plain_art = true,
             "--max-clients" => config.max_clients = positive(&value()?, "--max-clients")?,
             "--max-per-address" => {
                 config.max_clients_per_address = positive(&value()?, "--max-per-address")?;
             }
             "--allow-public" => allow_public = true,
             "--version" | "-V" => {
-                println!("{}", saintircd::branding::BANNER.trim_end());
+                for line in saintircd::branding::banner(false) {
+                    println!("{line}");
+                }
                 println!("  {}", saintircd::branding::VERSION);
                 std::process::exit(0);
             }
@@ -376,7 +381,9 @@ fn tls_server_config(tls: &TlsConfig) -> io::Result<Arc<rustls::ServerConfig>> {
 }
 
 fn print_banner(config: &Config) {
-    println!("{}", saintircd::branding::BANNER.trim_end());
+    for line in saintircd::branding::banner(config.plain_art) {
+        println!("{line}");
+    }
     println!(
         "  version    {}  ({})",
         saintircd::branding::VERSION,
@@ -407,6 +414,7 @@ fn run(config: Config) -> io::Result<()> {
         config.max_clients_per_address,
     ));
     let server = match &config.motd {
+        MotdSource::BuiltIn if config.plain_art => saintircd::Server::with_plain_art(),
         MotdSource::BuiltIn => saintircd::Server::default(),
         MotdSource::None => saintircd::Server::without_motd(),
         MotdSource::File(path) => {

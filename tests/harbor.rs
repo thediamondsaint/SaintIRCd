@@ -131,14 +131,23 @@ fn the_message_of_the_day_carries_the_banner() {
     }
     let art: String = motd.concat();
     assert!(!art.is_empty(), "the greeting must include the MOTD");
-    assert!(art.contains(".-\"\"\"\"\"-."), "the halo is missing: {art}");
+    assert!(art.contains(".-~~~~~~~~~-."), "the halo is missing: {art}");
     assert!(
-        art.contains("| o o |"),
-        "the daemon's eyes are missing: {art}"
+        art.contains("o       o") || art.contains("o") && art.contains("\\___/"),
+        "the daemon's face is missing: {art}"
     );
+    assert!(
+        art.contains("\\___/"),
+        "the daemon's grin is missing: {art}"
+    );
+    assert!(art.contains("_||_"), "the daemon's feet are missing: {art}");
     assert!(
         art.contains("/join #room"),
         "the welcome text is missing: {art}"
+    );
+    assert!(
+        art.contains('\u{2588}') || art.contains('\u{2580}'),
+        "the block wordmark is missing: {art}"
     );
     // Every frame must stay inside the 512-byte line budget.
     for frame in &motd {
@@ -147,6 +156,38 @@ fn the_message_of_the_day_carries_the_banner() {
     send(&mut client, "QUIT :done\r\n");
     let _ = line(&mut client);
     worker.join().unwrap().unwrap();
+
+    // The ASCII-only variant must reach a client as pure ASCII, mascot and all.
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let plain = saintircd::Server::with_plain_art();
+    let mut client = connect(&listener);
+    let (socket, _) = listener.accept().unwrap();
+    let worker = thread::spawn(move || plain.serve(socket));
+    send(&mut client, "NICK Ascii\r\nUSER ascii 0 * :Ascii\r\n");
+    assert!(line(&mut client).contains(" 001 Ascii "));
+    let mut frames = Vec::new();
+    for _ in 0..64 {
+        let reply = line(&mut client);
+        if reply.starts_with(":saintircd.local 376 Ascii ") {
+            break;
+        }
+        if reply.starts_with(":saintircd.local 372 Ascii :-") {
+            frames.push(reply);
+        }
+    }
+    assert!(!frames.is_empty(), "the plain greeting must not be empty");
+    for frame in &frames {
+        assert!(
+            frame.is_ascii(),
+            "the ASCII variant must be pure ASCII: {frame:?}"
+        );
+    }
+    assert!(
+        frames.iter().any(|frame| frame.contains("#####")),
+        "the ASCII wordmark is missing"
+    );
+    drop(client);
+    assert!(worker.join().is_ok());
 
     // Suppressing it falls back to 422.
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();

@@ -36,7 +36,9 @@ try:
     print("375 present:", " 375 Pilgrim :-" in text)
     print("376 present:", " 376 Pilgrim :End of MOTD command" in text)
     assert " 375 Pilgrim :-" in text and " 376 Pilgrim " in text, "MOTD framing missing"
-    assert "| o o |" in text, "the mascot did not survive the wire"
+    assert ".-~~~~~~~~~-." in text, "the halo did not survive the wire"
+    assert "\\___/" in text, "the grin did not survive the wire"
+    assert "_||_" in text, "the legs did not survive the wire"
     assert widest <= 76, f"an art line is too wide for a narrow client: {widest}"
     s.close()
 finally:

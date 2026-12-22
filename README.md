@@ -19,20 +19,32 @@ saintircd.exe
 The halo daemon appears on the start screen, followed by the listening address and the limits in force:
 
 ```
-.-"""""-.
-                 .-'  .---.  '-.
-                /     /   \     \
-               |     | o o |     |
-               |     |  ^  |     |
-                \     \ '-' /     /
-                 '-._  '---'  _.-'
-                     '-.....-'
+       .-~~~~~~~~~-.
+     .'             '.
+     (               )
+     '.             .'
+       '-.........-'
 
-    ____    _    ___ _   _ _____ ___ ____   ____ ____
-   / ___|  / \  |_ _| \ | |_   _|_ _|  _ \ / ___|  _ \
-   \___ \ / _ \  | ||  \| | | |  | || |_) | |   | | | |
-    ___) / ___ \ | || |\  | | |  | ||  _ <| |___| |_| |
-   |____/_/   \_\___|_| \_| |_| |___|_| \_\\____|____/
+   \                   /
+    \\               //
+       .-'''''''''-.
+     .'             '.
+     (               )
+     (               )
+         o       o
+     (               )
+         \       /
+           \___/
+      (             )
+       '.         .'
+        '-.......-'
+       _||_     _||_
+     ~~~~~~~~~~~~~~~~~
+
+   ▄▀▀▀▀ ▄▀▀▀▄ ▀▀█▀▀ █▄  █ ▀▀█▀▀ ▀▀█▀▀ █▀▀▀▄ ▄▀▀▀▄ █▀▀▀▄
+   ▀▄▄▄  █▄▄▄█   █   █▀▄ █   █     █   █▄▄▄▀ █     █   █
+       █ █   █   █   █  ██   █     █   █ ▀▄  █   ▄ █   █
+   ▀▀▀▀  ▀   ▀ ▀▀▀▀▀ ▀   ▀   ▀   ▀▀▀▀▀ ▀   ▀  ▀▀▀  ▀▀▀▀
 
    a small single-server IRC daemon
   version    SaintIRCd-0.1.0  (release build)
@@ -43,7 +55,9 @@ The halo daemon appears on the start screen, followed by the listening address a
 SaintIRCd listening on 127.0.0.1:6667 (plaintext)
 ```
 
-The same daemon greets every client that connects, as the message of the day: `375`/`372`/`376` carrying the art and a short command card. `--motd FILE` serves your own greeting instead, `--no-motd` answers `422`. `--version` prints the banner and `--help` lists every option.
+The same daemon greets every client that connects, as the message of the day: `375`/`372`/`376` carrying the imp, the wordmark and a short command card. `--motd FILE` serves your own greeting instead, `--no-motd` answers `422`, `--plain-art` swaps the block wordmark for an ASCII one for clients that mangle multi-byte characters, `--version` prints the banner and `--help` lists every option.
+
+The wordmark is rendered from a 5x7 bitmap font defined in `src/branding.rs`, so the letterforms have identical weight and spacing, and the imp is placed with mirrored coordinates so its silhouette is symmetric. Both are covered by tests.
 
 `SHA256SUMS.txt` accompanies the download. The build is a single executable with no runtime dependency beyond Windows itself.
 

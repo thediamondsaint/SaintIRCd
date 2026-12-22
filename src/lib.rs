@@ -427,7 +427,7 @@ impl Default for State {
             queue_overflows: Arc::new(AtomicU64::new(0)),
             flood_disconnects: Arc::new(AtomicU64::new(0)),
             max_queued_bytes: MAX_QUEUED_BYTES,
-            motd: branding::motd(),
+            motd: branding::motd(false),
             flood_capacity: FLOOD_BURST,
             flood_refill_per_second: FLOOD_REFILL_PER_SECOND,
             registration_timeout: Duration::from_secs(60),
@@ -464,6 +464,14 @@ impl Server {
         Self(Arc::new(State {
             flood_capacity: burst,
             flood_refill_per_second: refill_per_second,
+            ..State::default()
+        }))
+    }
+
+    /// Serve an ASCII-only wordmark, for clients that mangle block characters.
+    pub fn with_plain_art() -> Self {
+        Self(Arc::new(State {
+            motd: branding::motd(true),
             ..State::default()
         }))
     }
