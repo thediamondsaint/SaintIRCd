@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::{
     Arc, Mutex,
@@ -7,7 +7,7 @@ use std::sync::{
     mpsc::{SyncSender, sync_channel},
 };
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod hub;
 mod protocol;
@@ -16,6 +16,7 @@ use protocol::parse_client;
 
 const MAX_LINE_BYTES: usize = 512;
 const SERVER: &str = "saintircd.local";
+const VERSION: &str = concat!("SaintIRCd-", env!("CARGO_PKG_VERSION"));
 const QUEUE_DEPTH: usize = 64;
 
 #[derive(Clone)]
@@ -43,6 +44,7 @@ struct Registration<'a> {
     out: Output,
     nick: Option<String>,
     user: Option<String>,
+    realname: Vec<u8>,
     reason: String,
     registered: bool,
     cap_pending: bool,
@@ -116,15 +118,23 @@ impl Registration<'_> {
         }
     }
 
-    fn welcome(&self, prefix: &str) {
-        let version = concat!("SaintIRCd-", env!("CARGO_PKG_VERSION"));
+    fn lusers(&self, users: usize, rooms: usize) {
+        self.numeric(
+            251,
+            &format!(":There are {users} users and 0 services on 1 server"),
+        );
+        self.numeric(254, &format!("{rooms} :channels formed"));
+        self.numeric(255, &format!(":I have {users} clients and 1 server"));
+    }
+
+    fn welcome(&self, prefix: &str, counts: (usize, usize)) {
         self.numeric(
             1,
             &format!(":Welcome to the Internet Relay Network {prefix}"),
         );
         self.numeric(
             2,
-            &format!(":Your host is {SERVER}, running version {version}"),
+            &format!(":Your host is {SERVER}, running version {VERSION}"),
         );
         let started = self
             .server
@@ -136,8 +146,9 @@ impl Registration<'_> {
             3,
             &format!(":This server was started at Unix time {started}"),
         );
-        self.numeric(4, &format!("{SERVER} {version} - -"));
+        self.numeric(4, &format!("{SERVER} {VERSION} - n"));
         self.numeric(5, "CASEMAPPING=rfc1459 CHANTYPES=# NICKLEN=9 CHANNELLEN=50 TOPICLEN=350 :are supported by this server");
+        self.lusers(counts.0, counts.1);
         self.numeric(422, ":MOTD File is missing");
     }
 
@@ -218,6 +229,9 @@ struct State {
     ids: AtomicU64,
     shared: Mutex<Shared>,
     started: SystemTime,
+    registration_timeout: Duration,
+    idle_timeout: Duration,
+    pong_timeout: Duration,
 }
 
 impl Default for State {
@@ -226,6 +240,9 @@ impl Default for State {
             ids: AtomicU64::new(0),
             shared: Mutex::default(),
             started: SystemTime::now(),
+            registration_timeout: Duration::from_secs(60),
+            idle_timeout: Duration::from_secs(120),
+            pong_timeout: Duration::from_secs(30),
         }
     }
 }
@@ -241,6 +258,16 @@ struct Shared {
 pub struct Server(Arc<State>);
 
 impl Server {
+    /// Override loopback session timers, for example for integration tests.
+    pub fn with_timeouts(registration: Duration, idle: Duration, pong: Duration) -> Self {
+        Self(Arc::new(State {
+            registration_timeout: registration,
+            idle_timeout: idle,
+            pong_timeout: pong,
+            ..State::default()
+        }))
+    }
+
     pub fn serve(&self, stream: TcpStream) -> io::Result<()> {
         let socket = Arc::new(stream.try_clone()?);
         let (queue, receiver) = sync_channel::<Vec<u8>>(QUEUE_DEPTH);
@@ -267,6 +294,65 @@ pub fn serve_connection(stream: TcpStream) -> io::Result<()> {
     Server::default().serve(stream)
 }
 
+enum Frame {
+    Complete,
+    Eof,
+    Timeout,
+}
+
+fn read_frame(
+    reader: &mut BufReader<TcpStream>,
+    line: &mut Vec<u8>,
+    deadline: Instant,
+) -> io::Result<Frame> {
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(Frame::Timeout);
+        }
+        if reader.buffer().is_empty() {
+            reader
+                .get_ref()
+                .set_read_timeout(Some(remaining.max(Duration::from_millis(1))))?;
+        }
+        let bytes = match reader.fill_buf() {
+            Ok([]) if line.is_empty() => return Ok(Frame::Eof),
+            Ok([]) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "incomplete IRC line",
+                ));
+            }
+            Ok(bytes) => bytes,
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
+                ) =>
+            {
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
+        let count = bytes.len().min(MAX_LINE_BYTES - line.len());
+        let end = bytes[..count].iter().position(|&byte| byte == b'\n');
+        let used = end.map_or(count, |i| i + 1);
+        line.extend_from_slice(&bytes[..used]);
+        reader.consume(used);
+        if end.is_some() {
+            return Ok(Frame::Complete);
+        }
+        if line.len() == MAX_LINE_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "expected CRLF within 512 bytes",
+            ));
+        }
+    }
+}
+
 fn serve(server: &State, stream: TcpStream, out: Output) -> io::Result<()> {
     let mut reader = BufReader::with_capacity(MAX_LINE_BYTES, stream);
     let mut line = Vec::with_capacity(MAX_LINE_BYTES);
@@ -276,19 +362,38 @@ fn serve(server: &State, stream: TcpStream, out: Output) -> io::Result<()> {
         id: server.ids.fetch_add(1, Ordering::Relaxed),
         nick: None,
         user: None,
+        realname: Vec::new(),
         reason: "Connection closed".to_owned(),
         registered: false,
         cap_pending: false,
         cap_notify: false,
     };
+    let mut deadline = Instant::now() + server.registration_timeout;
+    let mut sequence = 0_u64;
+    let mut pending: Option<String> = None;
     loop {
-        line.clear();
-        if (&mut reader)
-            .take(MAX_LINE_BYTES as u64)
-            .read_until(b'\n', &mut line)?
-            == 0
-        {
-            return Ok(());
+        match read_frame(&mut reader, &mut line, deadline)? {
+            Frame::Eof => return Ok(()),
+            Frame::Timeout if !reg.registered || pending.is_some() => {
+                reg.reason = if reg.registered {
+                    "Ping timeout"
+                } else {
+                    "Registration timeout"
+                }
+                .to_owned();
+                reg.out
+                    .offer(format!("ERROR :{}\r\n", reg.reason).as_bytes());
+                return Ok(());
+            }
+            Frame::Timeout => {
+                sequence += 1;
+                let token = format!("saint-{}-{sequence}", reg.id);
+                reg.out.offer(format!("PING :{token}\r\n").as_bytes());
+                pending = Some(token);
+                deadline = Instant::now() + server.pong_timeout;
+                continue;
+            }
+            Frame::Complete => {}
         }
         let message = line.strip_suffix(b"\r\n").ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidData, "expected CRLF within 512 bytes")
@@ -300,15 +405,23 @@ fn serve(server: &State, stream: TcpStream, out: Output) -> io::Result<()> {
             ));
         }
         let Some(message) = parse_client(message) else {
+            line.clear();
             continue;
         };
         let command = message.command;
         let params = message.params.as_slice();
         let before = if reg.registered { reg.prefix() } else { None };
-        if command.eq_ignore_ascii_case(b"CAP") {
+        if command.eq_ignore_ascii_case(b"PONG") {
+            if pending
+                .as_ref()
+                .is_some_and(|token| params.last() == Some(&token.as_bytes()))
+            {
+                pending = None;
+            }
+        } else if command.eq_ignore_ascii_case(b"CAP") {
             reg.cap(params);
         } else if command.eq_ignore_ascii_case(b"PING") {
-            if let Some(token) = params.first() {
+            if let Some(token) = params.first().filter(|token| !token.is_empty()) {
                 let mut response = Vec::with_capacity(MAX_LINE_BYTES);
                 if b"PONG :\r\n".len() + token.len() > MAX_LINE_BYTES {
                     response.extend_from_slice(b"PONG ");
@@ -318,6 +431,8 @@ fn serve(server: &State, stream: TcpStream, out: Output) -> io::Result<()> {
                 response.extend_from_slice(token);
                 response.extend_from_slice(b"\r\n");
                 reg.out.offer(&response);
+            } else {
+                reg.numeric(409, ":No origin specified");
             }
         } else if command.eq_ignore_ascii_case(b"NICK") {
             match params.first().filter(|nick| !nick.is_empty()) {
@@ -333,8 +448,9 @@ fn serve(server: &State, stream: TcpStream, out: Output) -> io::Result<()> {
         } else if command.eq_ignore_ascii_case(b"USER") {
             if before.is_some() {
                 reg.numeric(462, ":You already registered");
-            } else if let [user, mode, _unused, _realname] = params
+            } else if let [user, mode, _unused, realname] = params
                 && valid_user(user)
+                && realname.len() <= 128
                 && !mode.is_empty()
                 && mode.iter().all(u8::is_ascii_digit)
             {
@@ -343,6 +459,7 @@ fn serve(server: &State, stream: TcpStream, out: Output) -> io::Result<()> {
                         .expect("validated ASCII")
                         .to_owned(),
                 );
+                reg.realname = realname.to_vec();
             } else {
                 reg.numeric(461, "USER :Invalid or missing parameters");
             }
@@ -353,34 +470,171 @@ fn serve(server: &State, stream: TcpStream, out: Output) -> io::Result<()> {
             );
             reg.out.offer(b"ERROR :Closing Link\r\n");
             return Ok(());
-        } else if [b"JOIN".as_slice(), b"PRIVMSG", b"PART", b"LIST", b"TOPIC"]
-            .iter()
-            .any(|name| command.eq_ignore_ascii_case(name))
+        } else if [
+            b"JOIN".as_slice(),
+            b"PRIVMSG",
+            b"NOTICE",
+            b"PART",
+            b"LIST",
+            b"TOPIC",
+            b"NAMES",
+            b"MODE",
+            b"WHO",
+            b"WHOIS",
+            b"MOTD",
+            b"LUSERS",
+            b"VERSION",
+            b"AWAY",
+            b"ISON",
+            b"USERHOST",
+            b"INVITE",
+        ]
+        .iter()
+        .any(|name| command.eq_ignore_ascii_case(name))
         {
             if let Some(prefix) = &before {
                 chat(&reg, prefix, command, params);
-            } else {
+            } else if !command.eq_ignore_ascii_case(b"NOTICE") {
                 reg.numeric(451, ":You have not registered");
             }
+        } else {
+            let command = ascii(command);
+            let command = if command.len() <= 32 { command } else { "*" };
+            reg.numeric(421, &format!("{command} :Unknown command"));
         }
         if !reg.registered
             && !reg.cap_pending
             && let Some(prefix) = reg.prefix()
         {
             let mut shared = server.shared.lock().expect("server state poisoned");
-            shared
-                .hub
-                .add(reg.id, reg.target().to_owned(), reg.out.clone());
+            shared.hub.add(
+                reg.id,
+                reg.target().to_owned(),
+                reg.user.clone().expect("registered user"),
+                std::mem::take(&mut reg.realname),
+                reg.out.clone(),
+            );
             reg.registered = true;
-            reg.welcome(&prefix);
+            reg.welcome(&prefix, shared.hub.counts());
         }
+        if reg.registered && pending.is_none() {
+            deadline = Instant::now() + server.idle_timeout;
+        }
+        line.clear();
     }
+}
+
+fn ascii(bytes: &[u8]) -> &str {
+    std::str::from_utf8(bytes).expect("validated ASCII")
+}
+
+fn channel_list(parameter: &[u8]) -> Option<Vec<&str>> {
+    let mut channels = Vec::new();
+    for field in parameter.split(|&b| b == b',') {
+        if channels.len() == 16 || !valid_channel(field) {
+            return None;
+        }
+        channels.push(ascii(field));
+    }
+    Some(channels)
 }
 
 fn chat(reg: &Registration<'_>, prefix: &str, command: &[u8], params: &[&[u8]]) {
     let mut shared = reg.server.shared.lock().expect("server state poisoned");
     let hub = &mut shared.hub;
-    if command.eq_ignore_ascii_case(b"TOPIC") {
+    if command.eq_ignore_ascii_case(b"INVITE") {
+        match params {
+            [nick, name] if valid_nick(nick) && valid_channel(name) => {
+                if let Err((code, args)) = hub.invite(reg.id, prefix, ascii(nick), ascii(name)) {
+                    reg.numeric(code, &args);
+                }
+            }
+            _ => reg.numeric(461, "INVITE :Expected a nickname and channel"),
+        }
+    } else if command.eq_ignore_ascii_case(b"AWAY") {
+        match params {
+            [] | [b""] => {
+                hub.away(reg.id, b"");
+                reg.numeric(305, ":You are no longer marked as being away");
+            }
+            [text] if text.len() <= 250 => {
+                hub.away(reg.id, text);
+                reg.numeric(306, ":You have been marked as being away");
+            }
+            _ => reg.numeric(417, ":Expected one away message of at most 250 bytes"),
+        }
+    } else if command.eq_ignore_ascii_case(b"ISON") || command.eq_ignore_ascii_case(b"USERHOST") {
+        let userhost = command.eq_ignore_ascii_case(b"USERHOST");
+        let limit = if userhost { 5 } else { 15 };
+        let nicks: Vec<_> = params
+            .iter()
+            .flat_map(|p| p.split(|&b| b == b' '))
+            .filter(|p| !p.is_empty())
+            .collect();
+        if nicks.is_empty() || nicks.len() > limit || !nicks.iter().all(|nick| valid_nick(nick)) {
+            let name = if userhost { "USERHOST" } else { "ISON" };
+            reg.numeric(461, &format!("{name} :Expected up to {limit} nicknames"));
+        } else {
+            let nicks: Vec<_> = nicks.into_iter().map(ascii).collect();
+            hub.presence(reg.id, &nicks, userhost);
+        }
+    } else if command.eq_ignore_ascii_case(b"MOTD") {
+        reg.numeric(422, ":MOTD File is missing");
+    } else if command.eq_ignore_ascii_case(b"VERSION") {
+        reg.numeric(351, &format!("{VERSION} {SERVER} :SaintIRCd"));
+    } else if command.eq_ignore_ascii_case(b"LUSERS") {
+        let (users, rooms) = hub.counts();
+        reg.lusers(users, rooms);
+    } else if command.eq_ignore_ascii_case(b"MODE") {
+        match params {
+            [name] if valid_channel(name) => {
+                let name = ascii(name);
+                if let Some(display) = hub.channel_name(name) {
+                    reg.numeric(324, &format!("{display} +n"));
+                } else {
+                    reg.numeric(403, &format!("{name} :No such channel"));
+                }
+            }
+            [name] if valid_nick(name) && fold(ascii(name)) == fold(reg.target()) => {
+                reg.numeric(221, "+")
+            }
+            [name] if valid_nick(name) => reg.numeric(502, ":Cannot view mode for other users"),
+            [] => reg.numeric(461, "MODE :Not enough parameters"),
+            _ => reg.numeric(481, ":Mode changes are not supported"),
+        }
+    } else if command.eq_ignore_ascii_case(b"NAMES") {
+        match params {
+            [] => hub.names(reg.id, "*"),
+            [names] => match channel_list(names) {
+                Some(channels) => {
+                    for name in channels {
+                        hub.names(reg.id, name);
+                    }
+                }
+                None => reg.numeric(461, "NAMES :Expected a channel list"),
+            },
+            _ => reg.numeric(461, "NAMES :Expected a channel list"),
+        }
+    } else if command.eq_ignore_ascii_case(b"WHO") {
+        match params {
+            [] => hub.who(reg.id, "0"),
+            [mask] if valid_channel(mask) || valid_nick(mask) || matches!(*mask, b"0" | b"*") => {
+                hub.who(reg.id, ascii(mask))
+            }
+            _ => reg.numeric(461, "WHO :Expected one channel or nickname"),
+        }
+    } else if command.eq_ignore_ascii_case(b"WHOIS") {
+        match params {
+            [nick] if valid_nick(nick) => hub.whois(reg.id, ascii(nick)),
+            [server, nick]
+                if server.eq_ignore_ascii_case(SERVER.as_bytes()) && valid_nick(nick) =>
+            {
+                hub.whois(reg.id, ascii(nick))
+            }
+            [] => reg.numeric(431, ":No nickname given"),
+            _ => reg.numeric(461, "WHOIS :Expected one local nickname"),
+        }
+    } else if command.eq_ignore_ascii_case(b"TOPIC") {
         match params {
             [name, ..] if params.len() <= 2 && valid_channel(name) => {
                 let name = std::str::from_utf8(name).expect("validated ASCII");
@@ -397,22 +651,30 @@ fn chat(reg: &Registration<'_>, prefix: &str, command: &[u8], params: &[&[u8]]) 
             _ => reg.numeric(403, "* :Unsupported channel name or TOPIC form"),
         }
     } else if command.eq_ignore_ascii_case(b"LIST") {
-        if params.is_empty() {
-            hub.list(reg.id);
-        } else {
-            reg.numeric(461, "LIST :Only unfiltered LIST is supported");
+        match params {
+            [] => hub.list(reg.id, &[]),
+            [names] => match channel_list(names) {
+                Some(channels) => hub.list(reg.id, &channels),
+                None => reg.numeric(461, "LIST :Expected a channel list"),
+            },
+            _ => reg.numeric(461, "LIST :Expected a channel list"),
         }
     } else if command.eq_ignore_ascii_case(b"PART") {
         match params {
-            [name, ..] if params.len() <= 2 && valid_channel(name) => {
-                let name = std::str::from_utf8(name).expect("validated ASCII");
-                if let Err(code) = hub.part(reg.id, prefix, name, params.get(1).copied()) {
-                    let text = match code {
-                        403 => "No such channel",
-                        442 => "You're not on that channel",
-                        _ => "Message too long after adding sender prefix",
-                    };
-                    reg.numeric(code, &format!("{name} :{text}"));
+            [names, ..] if params.len() <= 2 => {
+                if let Some(channels) = channel_list(names) {
+                    for name in channels {
+                        if let Err(code) = hub.part(reg.id, prefix, name, params.get(1).copied()) {
+                            let text = match code {
+                                403 => "No such channel",
+                                442 => "You're not on that channel",
+                                _ => "Message too long after adding sender prefix",
+                            };
+                            reg.numeric(code, &format!("{name} :{text}"));
+                        }
+                    }
+                } else {
+                    reg.numeric(403, "* :Unsupported channel name or PART form");
                 }
             }
             [] => reg.numeric(461, "PART :Not enough parameters"),
@@ -420,40 +682,69 @@ fn chat(reg: &Registration<'_>, prefix: &str, command: &[u8], params: &[&[u8]]) 
         }
     } else if command.eq_ignore_ascii_case(b"JOIN") {
         match params {
-            [name] if valid_channel(name) => {
-                let name = std::str::from_utf8(name).expect("validated ASCII");
-                if let Err(code) = hub.join(reg.id, prefix, name) {
-                    reg.numeric(code, &format!("{name} :Too many channels"));
+            [b"0"] => hub.part_all(reg.id, prefix),
+            [names] => {
+                if let Some(channels) = channel_list(names) {
+                    for name in channels {
+                        if let Err(code) = hub.join(reg.id, prefix, name) {
+                            reg.numeric(code, &format!("{name} :Too many channels"));
+                        }
+                    }
+                } else {
+                    reg.numeric(403, "* :Unsupported channel name or JOIN form");
                 }
             }
             [] => reg.numeric(461, "JOIN :Not enough parameters"),
             _ => reg.numeric(403, "* :Unsupported channel name or JOIN form"),
         }
     } else {
+        let notice = command.eq_ignore_ascii_case(b"NOTICE");
+        let error = |code, args: &str| {
+            if !notice {
+                reg.numeric(code, args);
+            }
+        };
         let Some(target) = params.first().filter(|target| !target.is_empty()) else {
-            reg.numeric(411, ":No recipient given (PRIVMSG)");
+            error(411, ":No recipient given (PRIVMSG)");
             return;
         };
         let Some(body) = params.get(1).filter(|text| !text.is_empty()) else {
-            reg.numeric(412, ":No text to send");
+            error(412, ":No text to send");
             return;
         };
-        if !valid_nick(target) && !valid_channel(target) {
-            reg.numeric(
-                if target.starts_with(b"#") { 403 } else { 401 },
-                "* :No such nick or channel",
-            );
+        let targets: Vec<_> = target.split(|&b| b == b',').collect();
+        if targets.len() > 16 {
+            error(407, "* :Too many targets");
             return;
         }
-        let target = std::str::from_utf8(target).expect("validated ASCII");
-        if let Err(code) = hub.message(reg.id, prefix, target, body) {
-            let text = match code {
-                401 => "No such nick",
-                403 => "No such channel",
-                404 => "Cannot send to channel",
-                _ => "Message too long after adding sender prefix",
-            };
-            reg.numeric(code, &format!("{target} :{text}"));
+        let mut delivered = HashSet::new();
+        for target in targets {
+            if !valid_nick(target) && !valid_channel(target) {
+                error(
+                    if target.starts_with(b"#") { 403 } else { 401 },
+                    "* :No such nick or channel",
+                );
+                continue;
+            }
+            let target = ascii(target);
+            if !delivered.insert(fold(target)) {
+                continue;
+            }
+            if let Err(code) = hub.message(
+                reg.id,
+                prefix,
+                target,
+                body,
+                if notice { "NOTICE" } else { "PRIVMSG" },
+            ) {
+                let text = match code {
+                    401 => "No such nick",
+                    403 => "No such channel",
+                    404 => "Cannot send to channel",
+                    _ => "Message too long after adding sender prefix",
+                };
+                error(code, &format!("{target} :{text}"));
+            }
         }
     }
 }

@@ -31,6 +31,93 @@ fn line(client: &mut BufReader<TcpStream>) -> String {
 }
 
 #[test]
+fn channel_lists_and_join_zero_are_supported() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let mut client = connect(&listener);
+    let (socket, _) = listener.accept().unwrap();
+    let worker = thread::spawn(move || saintircd::serve_connection(socket));
+    send(&mut client, "NICK Rooms\r\nUSER rooms 0 * :Rooms\r\n");
+    assert!(line(&mut client).contains(" 001 Rooms "));
+    greeting_tail(&mut client, "Rooms");
+    send(&mut client, "JOIN #One,#Two,#Three\r\n");
+    for room in ["#One", "#Two", "#Three"] {
+        assert!(line(&mut client).contains(&format!(" JOIN {room}")));
+        assert!(line(&mut client).contains(&format!(" 353 Rooms = {room} :Rooms")));
+        assert!(line(&mut client).contains(&format!(" 366 Rooms {room} ")));
+    }
+    send(&mut client, "LIST #two,#missing\r\n");
+    assert!(line(&mut client).contains(" 321 Rooms "));
+    assert!(line(&mut client).contains(" 322 Rooms #Two 1 :"));
+    assert!(line(&mut client).contains(" 323 Rooms "));
+    send(
+        &mut client,
+        "PART #tWo,#one :bye\r\nJOIN 0\r\nLIST\r\nPING\r\n",
+    );
+    for room in ["#Two", "#One"] {
+        assert!(line(&mut client).contains(&format!(" PART {room} :bye")));
+    }
+    assert!(line(&mut client).contains(" PART #Three"));
+    assert!(line(&mut client).contains(" 321 Rooms "));
+    assert!(line(&mut client).contains(" 323 Rooms "));
+    assert!(line(&mut client).contains(" 409 Rooms "));
+    drop(client);
+    worker.join().unwrap().unwrap();
+}
+
+#[test]
+fn idle_probe_requires_matching_pong_and_preserves_partial_frames() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let mut client = connect(&listener);
+    let (socket, _) = listener.accept().unwrap();
+    let server = saintircd::Server::with_timeouts(
+        Duration::from_secs(2),
+        Duration::from_millis(120),
+        Duration::from_millis(400),
+    );
+    let worker = thread::spawn(move || server.serve(socket));
+    send(&mut client, "NICK Timer\r\nUSER timer 0 * :Timer\r\n");
+    assert!(line(&mut client).contains(" 001 Timer "));
+    greeting_tail(&mut client, "Timer");
+    send(&mut client, "PING :spl");
+    let ping = line(&mut client);
+    let token = ping.strip_prefix("PING :").unwrap().trim_end();
+    send(&mut client, &format!("it\r\nPONG :{token}\r\n"));
+    assert_eq!(line(&mut client), "PONG :split\r\n");
+    let next = line(&mut client);
+    assert!(next.starts_with("PING :") && next != ping);
+    send(
+        &mut client,
+        &format!("PONG :{token}\r\nPING :still-pending\r\n"),
+    );
+    assert_eq!(line(&mut client), "PONG :still-pending\r\n");
+    assert_eq!(line(&mut client), "ERROR :Ping timeout\r\n");
+    assert_eq!(client.read_line(&mut String::new()).unwrap(), 0);
+    worker.join().unwrap().unwrap();
+}
+
+#[test]
+fn unfinished_cap_registration_expires_even_after_traffic() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let mut client = connect(&listener);
+    let (socket, _) = listener.accept().unwrap();
+    let server = saintircd::Server::with_timeouts(
+        Duration::from_millis(300),
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+    );
+    let worker = thread::spawn(move || server.serve(socket));
+    send(
+        &mut client,
+        "CAP LS 302\r\nNICK Waiting\r\nUSER wait 0 * :Waiting\r\nPING :test\r\n",
+    );
+    assert_eq!(line(&mut client), ":saintircd.local CAP * LS :\r\n");
+    assert_eq!(line(&mut client), "PONG :test\r\n");
+    assert_eq!(line(&mut client), "ERROR :Registration timeout\r\n");
+    assert_eq!(client.read_line(&mut String::new()).unwrap(), 0);
+    worker.join().unwrap().unwrap();
+}
+
+#[test]
 fn cap_delays_welcome_and_reports_unsupported_capabilities() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let mut client = connect(&listener);
@@ -55,7 +142,7 @@ fn cap_delays_welcome_and_reports_unsupported_capabilities() {
 }
 
 fn greeting_tail(client: &mut BufReader<TcpStream>, nick: &str) {
-    for code in ["002", "003", "004", "005", "422"] {
+    for code in ["002", "003", "004", "005", "251", "254", "255", "422"] {
         let reply = line(client);
         assert!(
             reply.starts_with(&format!(":saintircd.local {code} {nick} ")),
@@ -104,6 +191,11 @@ fn two_registered_clients_exchange_room_messages_and_see_a_quit() {
     assert!(line(&mut a).starts_with(":saintircd.local 417 Alice #rust "));
     send(&mut b, "TOPIC #rust :not allowed\r\n");
     assert!(line(&mut b).starts_with(":saintircd.local 442 Bob #rust "));
+    send(&mut b, "INVITE Alice #rust\r\n");
+    assert!(line(&mut b).contains(" 442 Bob #rust "));
+    send(&mut a, "INVITE Bob #rust\r\n");
+    assert_eq!(line(&mut a), ":saintircd.local 341 Alice Bob #Rust\r\n");
+    assert_eq!(line(&mut b), ":Alice!Alice@localhost INVITE Bob :#Rust\r\n");
     send(&mut b, "JOIN #rust\r\n");
     assert_eq!(line(&mut a), ":Bob!Bob@localhost JOIN #Rust\r\n");
     assert_eq!(line(&mut b), ":Bob!Bob@localhost JOIN #Rust\r\n");
@@ -116,6 +208,62 @@ fn two_registered_clients_exchange_room_messages_and_see_a_quit() {
         ":saintircd.local 353 Bob = #Rust :Alice Bob\r\n"
     );
     assert!(line(&mut b).starts_with(":saintircd.local 366 Bob #Rust "));
+    send(
+        &mut b,
+        "NAMES #rust\r\nMODE #rust\r\nWHO #rust\r\nWHOIS alice\r\n",
+    );
+    assert!(line(&mut b).contains(" 353 Bob = #Rust :Alice Bob"));
+    assert!(line(&mut b).contains(" 366 Bob #Rust "));
+    assert!(line(&mut b).contains(" 324 Bob #Rust +n"));
+    assert!(
+        line(&mut b).contains(" 352 Bob #Rust Alice localhost saintircd.local Alice H :0 Harbor")
+    );
+    assert!(line(&mut b).contains(" 352 Bob #Rust Bob localhost saintircd.local Bob H :0 Harbor"));
+    assert!(line(&mut b).contains(" 315 Bob #rust "));
+    assert!(line(&mut b).contains(" 311 Bob Alice Alice localhost * :Harbor"));
+    assert!(line(&mut b).contains(" 312 Bob Alice saintircd.local "));
+    assert!(line(&mut b).contains(" 319 Bob Alice :#Rust"));
+    assert!(line(&mut b).contains(" 318 Bob Alice "));
+    send(&mut a, "PRIVMSG Bob,bob,#rust :shared\r\n");
+    assert_eq!(
+        line(&mut b),
+        ":Alice!Alice@localhost PRIVMSG Bob :shared\r\n"
+    );
+    assert_eq!(
+        line(&mut b),
+        ":Alice!Alice@localhost PRIVMSG #Rust :shared\r\n"
+    );
+    send(&mut a, "AWAY :at lunch\r\n");
+    assert!(line(&mut a).contains(" 306 Alice "));
+    send(
+        &mut b,
+        "ISON alice ghost Bob\r\nUSERHOST alice Bob\r\nPRIVMSG alice :see you later\r\n",
+    );
+    assert_eq!(line(&mut b), ":saintircd.local 303 Bob :Alice Bob\r\n");
+    assert_eq!(
+        line(&mut b),
+        ":saintircd.local 302 Bob :Alice=-Alice@localhost Bob=+Bob@localhost\r\n"
+    );
+    assert_eq!(line(&mut b), ":saintircd.local 301 Bob Alice :at lunch\r\n");
+    assert_eq!(
+        line(&mut a),
+        ":Bob!Bob@localhost PRIVMSG Alice :see you later\r\n"
+    );
+    send(&mut a, "AWAY\r\n");
+    assert!(line(&mut a).contains(" 305 Alice "));
+    send(
+        &mut a,
+        "NOTICE Bob :heads up\r\nNOTICE unknown :ignored\r\nPING :notice-barrier\r\n",
+    );
+    assert_eq!(
+        line(&mut b),
+        ":Alice!Alice@localhost NOTICE Bob :heads up\r\n"
+    );
+    assert_eq!(line(&mut a), "PONG :notice-barrier\r\n");
+    send(&mut b, "MOTD\r\nLUSERS\r\nVERSION\r\nBOGUS\r\n");
+    for code in [422, 251, 254, 255, 351, 421] {
+        assert!(line(&mut b).starts_with(&format!(":saintircd.local {code} Bob ")));
+    }
     send(&mut b, "LIST\r\n");
     assert!(line(&mut b).starts_with(":saintircd.local 321 Bob "));
     assert_eq!(

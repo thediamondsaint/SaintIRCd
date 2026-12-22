@@ -26,6 +26,8 @@ Use **RFC 2812** as the client-wire baseline. It is Informational and updates **
 
 ## 3. Two-client channel chat — basic flow implemented
 
+**Current additions:** the [interoperability profile](irc-interop.md) describes server keepalive, read-only `MODE`, standalone `NAMES`, `WHO`/`WHOIS`, presence, and comma-separated lists. The table below preserves the original first-chat slice boundaries; limits such as a single `JOIN` or `PRIVMSG` target describe that slice, not current behavior.
+
 | Command or event | Extracted rule and chosen scope |
 | --- | --- |
 | `JOIN #rust` | RFC 2812 §§2.3.1, 3.2.1, 5.1 specifies JOIN confirmation, topic and names on success; the joining user must appear in the names list. The RFC also supports channel/key lists and `JOIN 0`.[1] For the first chat test, accept one `#` channel, send JOIN, `332` when a topic is set, then `353`/`366` for the membership list. Defer keys, list handling, and `JOIN 0`. |

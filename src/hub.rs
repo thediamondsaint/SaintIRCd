@@ -10,6 +10,9 @@ pub(crate) struct Hub {
 
 struct Peer {
     nick: String,
+    user: String,
+    realname: Vec<u8>,
+    away: Vec<u8>,
     out: Output,
 }
 
@@ -23,11 +26,16 @@ struct Room {
 const MAX_TOPIC_BYTES: usize = 350;
 
 impl Hub {
-    pub(crate) fn list(&self, id: u64) {
+    pub(crate) fn list(&self, id: u64, filter: &[&str]) {
         let peer = &self.peers[&id];
         let nick = &peer.nick;
         let mut frames = format!(":{SERVER} 321 {nick} Channel :Users Name\r\n").into_bytes();
-        let mut rooms: Vec<_> = self.rooms.values().collect();
+        let keys: Vec<_> = filter.iter().map(|name| fold(name)).collect();
+        let mut rooms: Vec<_> = self
+            .rooms
+            .iter()
+            .filter_map(|(key, room)| (keys.is_empty() || keys.contains(key)).then_some(room))
+            .collect();
         rooms.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         for room in rooms {
             frames.extend(trailing(
@@ -42,6 +50,46 @@ impl Hub {
         frames.extend_from_slice(format!(":{SERVER} 323 {nick} :End of LIST\r\n").as_bytes());
         // The listener and per-client channel caps bound the snapshot size.
         peer.out.offer_batch(frames);
+    }
+
+    pub(crate) fn invite(
+        &self,
+        id: u64,
+        prefix: &str,
+        nick: &str,
+        channel: &str,
+    ) -> Result<(), (u16, String)> {
+        let room = self
+            .rooms
+            .get(&fold(channel))
+            .ok_or_else(|| (403, format!("{channel} :No such channel")))?;
+        if !room.members.contains(&id) {
+            return Err((442, format!("{channel} :You're not on that channel")));
+        }
+        let target = fold(nick);
+        let (other_id, other) = self
+            .peers
+            .iter()
+            .find(|(_, p)| fold(&p.nick) == target)
+            .ok_or_else(|| (401, format!("{nick} :No such nick")))?;
+        if room.members.contains(other_id) {
+            return Err((
+                443,
+                format!("{} {} :is already on channel", other.nick, room.name),
+            ));
+        }
+        let peer = &self.peers[&id];
+        peer.out.offer(
+            format!(
+                ":{SERVER} 341 {} {} {}\r\n",
+                peer.nick, other.nick, room.name
+            )
+            .as_bytes(),
+        );
+        other
+            .out
+            .offer(format!(":{prefix} INVITE {} :{}\r\n", other.nick, room.name).as_bytes());
+        Ok(())
     }
 
     pub(crate) fn topic(
@@ -99,8 +147,200 @@ impl Hub {
         Ok(())
     }
 
-    pub(crate) fn add(&mut self, id: u64, nick: String, out: Output) {
-        self.peers.insert(id, Peer { nick, out });
+    pub(crate) fn part_all(&mut self, id: u64, prefix: &str) {
+        let mut channels: Vec<_> = self
+            .rooms
+            .values()
+            .filter(|room| room.members.contains(&id))
+            .map(|room| room.name.clone())
+            .collect();
+        channels.sort_unstable();
+        for channel in channels {
+            let _ = self.part(id, prefix, &channel, None);
+        }
+    }
+
+    pub(crate) fn add(
+        &mut self,
+        id: u64,
+        nick: String,
+        user: String,
+        realname: Vec<u8>,
+        out: Output,
+    ) {
+        self.peers.insert(
+            id,
+            Peer {
+                nick,
+                user,
+                realname,
+                away: Vec::new(),
+                out,
+            },
+        );
+    }
+
+    pub(crate) fn counts(&self) -> (usize, usize) {
+        (self.peers.len(), self.rooms.len())
+    }
+
+    pub(crate) fn away(&mut self, id: u64, text: &[u8]) {
+        self.peers.get_mut(&id).expect("registered peer").away = text.to_vec();
+    }
+
+    pub(crate) fn presence(&self, id: u64, nicks: &[&str], userhost: bool) {
+        let peer = &self.peers[&id];
+        let code = if userhost { "302" } else { "303" };
+        let list = nicks
+            .iter()
+            .filter_map(|nick| self.find_peer(nick))
+            .map(|other| {
+                if userhost {
+                    let status = if other.away.is_empty() { '+' } else { '-' };
+                    format!("{}={status}{}@localhost", other.nick, other.user)
+                } else {
+                    other.nick.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        peer.out.offer(&trailing(
+            format!(":{SERVER} {code} {} :", peer.nick),
+            list.as_bytes(),
+        ));
+    }
+
+    pub(crate) fn channel_name(&self, channel: &str) -> Option<&str> {
+        self.rooms
+            .get(&fold(channel))
+            .map(|room| room.name.as_str())
+    }
+
+    pub(crate) fn names(&self, id: u64, channel: &str) {
+        let peer = &self.peers[&id];
+        let room = self.rooms.get(&fold(channel));
+        let mut frames = Vec::new();
+        if channel == "*" {
+            let mut rooms: Vec<_> = self.rooms.values().collect();
+            rooms.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+            for room in rooms {
+                self.names_rows(
+                    &peer.nick,
+                    "=",
+                    &room.name,
+                    room.members.iter().copied(),
+                    &mut frames,
+                );
+            }
+            let unjoined = self
+                .peers
+                .keys()
+                .filter(|id| !self.rooms.values().any(|room| room.members.contains(id)))
+                .copied();
+            self.names_rows(&peer.nick, "*", "*", unjoined, &mut frames);
+        } else if let Some(room) = room {
+            self.names_rows(
+                &peer.nick,
+                "=",
+                &room.name,
+                room.members.iter().copied(),
+                &mut frames,
+            );
+        }
+        let name = room.map_or(channel, |room| &room.name);
+        frames.extend_from_slice(
+            format!(":{SERVER} 366 {} {name} :End of NAMES list\r\n", peer.nick).as_bytes(),
+        );
+        peer.out.offer_batch(frames);
+    }
+
+    pub(crate) fn who(&self, id: u64, mask: &str) {
+        let peer = &self.peers[&id];
+        let mut frames = Vec::new();
+        let mut append = |channel: &str, other: &Peer| {
+            let status = if other.away.is_empty() { 'H' } else { 'G' };
+            frames.extend(trailing(
+                format!(
+                    ":{SERVER} 352 {} {channel} {} localhost {SERVER} {} {status} :0 ",
+                    peer.nick, other.user, other.nick
+                ),
+                &other.realname,
+            ));
+        };
+        if let Some(room) = self.rooms.get(&fold(mask)) {
+            for member in &room.members {
+                append(&room.name, &self.peers[member]);
+            }
+        } else if mask == "0" || mask == "*" {
+            for other in self.peers.values() {
+                append("*", other);
+            }
+        } else if let Some(other) = self.find_peer(mask) {
+            append("*", other);
+        }
+        frames.extend_from_slice(
+            format!(":{SERVER} 315 {} {mask} :End of WHO list\r\n", peer.nick).as_bytes(),
+        );
+        peer.out.offer_batch(frames);
+    }
+
+    pub(crate) fn whois(&self, id: u64, target: &str) {
+        let peer = &self.peers[&id];
+        let req = &peer.nick;
+        let mut frames = Vec::new();
+        if let Some((other_id, other)) = self
+            .peers
+            .iter()
+            .find(|(_, p)| fold(&p.nick) == fold(target))
+        {
+            let nick = &other.nick;
+            if !other.away.is_empty() {
+                frames.extend(trailing(
+                    format!(":{SERVER} 301 {req} {nick} :"),
+                    &other.away,
+                ));
+            }
+            frames.extend(trailing(
+                format!(":{SERVER} 311 {req} {nick} {} localhost * :", other.user),
+                &other.realname,
+            ));
+            frames.extend_from_slice(
+                format!(":{SERVER} 312 {req} {nick} {SERVER} :SaintIRCd\r\n").as_bytes(),
+            );
+            let mut channels: Vec<_> = self
+                .rooms
+                .values()
+                .filter(|r| r.members.contains(other_id))
+                .map(|r| r.name.as_str())
+                .collect();
+            channels.sort_unstable();
+            let head = format!(":{SERVER} 319 {req} {nick} :");
+            let mut row = head.clone();
+            for channel in channels {
+                if row.len() + channel.len() + 3 > MAX_LINE_BYTES {
+                    frames.extend(trailing(row, b""));
+                    row = head.clone();
+                }
+                if row.len() > head.len() {
+                    row.push(' ');
+                }
+                row.push_str(channel);
+            }
+            if row.len() > head.len() {
+                frames.extend(trailing(row, b""));
+            }
+            frames.extend_from_slice(
+                format!(":{SERVER} 318 {req} {nick} :End of WHOIS list\r\n").as_bytes(),
+            );
+        } else {
+            frames.extend_from_slice(format!(":{SERVER} 401 {req} {target} :No such nick\r\n:{SERVER} 318 {req} {target} :End of WHOIS list\r\n").as_bytes());
+        }
+        peer.out.offer_batch(frames);
+    }
+
+    fn find_peer(&self, nick: &str) -> Option<&Peer> {
+        let key = fold(nick);
+        self.peers.values().find(|peer| fold(&peer.nick) == key)
     }
 
     pub(crate) fn rename(&mut self, id: u64, old_prefix: &str, nick: &str) {
@@ -149,13 +389,25 @@ impl Hub {
         if !room.topic.is_empty() {
             peer.out.offer(&topic_reply(&peer.nick, room));
         }
-        let head = format!(":{SERVER} 353 {} = {} :", peer.nick, room.name);
+        self.names(id, name);
+        Ok(())
+    }
+
+    fn names_rows(
+        &self,
+        target: &str,
+        symbol: &str,
+        room: &str,
+        members: impl IntoIterator<Item = u64>,
+        frames: &mut Vec<u8>,
+    ) {
+        let head = format!(":{SERVER} 353 {target} {symbol} {room} :");
         let mut row = head.clone();
-        for member in &room.members {
-            let nick = &self.peers[member].nick;
+        for member in members {
+            let nick = &self.peers[&member].nick;
             if row.len() + nick.len() + 3 > MAX_LINE_BYTES {
                 row.push_str("\r\n");
-                peer.out.offer(row.as_bytes());
+                frames.extend_from_slice(row.as_bytes());
                 row = head.clone();
             }
             if row.len() > head.len() {
@@ -163,16 +415,10 @@ impl Hub {
             }
             row.push_str(nick);
         }
-        row.push_str("\r\n");
-        peer.out.offer(row.as_bytes());
-        peer.out.offer(
-            format!(
-                ":{SERVER} 366 {} {} :End of NAMES list\r\n",
-                peer.nick, room.name
-            )
-            .as_bytes(),
-        );
-        Ok(())
+        if row.len() > head.len() {
+            row.push_str("\r\n");
+            frames.extend_from_slice(row.as_bytes());
+        }
     }
 
     pub(crate) fn message(
@@ -181,25 +427,29 @@ impl Hub {
         prefix: &str,
         target: &str,
         body: &[u8],
+        command: &str,
     ) -> Result<(), u16> {
         if target.starts_with('#') {
             let room = self.rooms.get(&fold(target)).ok_or(403_u16)?;
             if !room.members.contains(&id) {
                 return Err(404);
             }
-            let frame = relay(prefix, &room.name, body)?;
+            let frame = relay(prefix, command, &room.name, body)?;
             self.broadcast(
                 room.members.iter().copied().filter(|&other| other != id),
                 &frame,
             );
         } else {
-            let key = fold(target);
-            let peer = self
-                .peers
-                .values()
-                .find(|peer| fold(&peer.nick) == key)
-                .ok_or(401_u16)?;
-            peer.out.offer(&relay(prefix, &peer.nick, body)?);
+            let peer = self.find_peer(target).ok_or(401_u16)?;
+            let frame = relay(prefix, command, &peer.nick, body)?;
+            if command == "PRIVMSG" && !peer.away.is_empty() {
+                let sender = &self.peers[&id];
+                sender.out.offer(&trailing(
+                    format!(":{SERVER} 301 {} {} :", sender.nick, peer.nick),
+                    &peer.away,
+                ));
+            }
+            peer.out.offer(&frame);
         }
         Ok(())
     }
@@ -255,8 +505,8 @@ fn trailing(head: String, text: &[u8]) -> Vec<u8> {
     frame
 }
 
-fn relay(prefix: &str, target: &str, text: &[u8]) -> Result<Vec<u8>, u16> {
-    let mut frame = format!(":{prefix} PRIVMSG {target} :").into_bytes();
+fn relay(prefix: &str, command: &str, target: &str, text: &[u8]) -> Result<Vec<u8>, u16> {
+    let mut frame = format!(":{prefix} {command} {target} :").into_bytes();
     if frame.len() + text.len() + 2 > MAX_LINE_BYTES {
         return Err(417);
     }

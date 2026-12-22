@@ -14,7 +14,9 @@ A small, single-server IRC daemon written from scratch in Rust. The current buil
 cargo run --offline
 ```
 
-The server listens on `127.0.0.1:6667`. In Harbor IRC, choose **Connect**, enter that address and port, and **turn off TLS**. Connect with two different nicknames, join the same `#channel` directly or through **Browse channels**, and try channel and private messages or `/part`. The browser shows live rooms, member counts, and topics. Channel members can use `/quote TOPIC #channel :Welcome aboard` to set a topic or `/quote TOPIC #channel :` to clear it. Registration now supports legacy clients and the basic IRCv3 `CAP` handshake, with `001`–`005` and a no-MOTD reply (`422`). TLS, SASL, and optional IRCv3 features such as message tags are not implemented.
+The server listens on `127.0.0.1:6667`. In Harbor IRC, choose **Connect**, enter that address and port, and **turn off TLS**. Connect with two different nicknames, join the same `#channel` directly or through **Browse channels**, and try channel and private messages or `/part`. The browser shows live rooms, member counts, and topics. Channel members can use `/quote TOPIC #channel :Welcome aboard` to set a topic or `/quote TOPIC #channel :` to clear it.
+
+The server supports legacy and basic IRCv3 CAP registration, `NOTICE`, `INVITE` for existing rooms, `AWAY`, `ISON`, `USERHOST`, and client queries such as `NAMES`, `WHO`, `WHOIS`, read-only `MODE`, `MOTD`, `LUSERS`, and `VERSION`. `JOIN`, `PART`, `LIST`, `NAMES`, and message targets support bounded comma-separated lists; `JOIN 0` leaves all rooms. Idle clients are probed with `PING`. There is no TLS, SASL, channel moderation, federation, or IRCv3 message tagging yet.
 
 ```sh
 cargo test --offline
@@ -23,6 +25,8 @@ cargo clippy --offline --all-targets -- -D warnings
 ```
 
 With Harbor's Python source and Tk available, the desktop smoke test can run against a fresh server process (leave port 6667 free): `python -B tests/harbor_ui.py PATH_TO_HARBOR target/debug/saintircd.exe`. Build the debug executable with `cargo build --offline` first.
+
+The separate client-library smoke test uses Python `irc==20.5.0` (test-only): `python -B tests/independent_irc.py target/debug/saintircd.exe`. It verifies a second IRC implementation's event parsing and session flow, not another graphical client.
 
 ## Concepts
 

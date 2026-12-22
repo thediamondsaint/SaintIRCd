@@ -23,8 +23,11 @@ and finishes with `422` (no MOTD). The new `005` advertises `CASEMAPPING=rfc1459
 return empty lists; unsupported requests receive `NAK`. The only capability state has
 to do with implicit `cap-notify` for CAP version 302 or newer; there is no dynamic
 capability set, SASL, or message tagging. See `src/lib.rs` and the CAP and greeting
-assertions in `tests/harbor.rs`. Harbor was re-tested; a second independent client
-and server-initiated keepalive are still follow-up work.
+assertions in `tests/harbor.rs`. This paragraph describes that revision, not the latest feature set.
+
+## Update: client queries and keepalive
+
+See the [current interoperability profile](irc-interop.md) for `NOTICE`, `WHO`, `WHOIS`, `NAMES`, read-only `MODE`, presence, and bounded lists. The server now sends `PING` after idle time and requires a matching PONG, as tested in `tests/harbor.rs`. The greeting also sends LUSERS counts before `422`. Harbor's desktop and an independent Python IRC client library both passed loopback smoke tests.
 
 ## 0. How to read this guide
 
