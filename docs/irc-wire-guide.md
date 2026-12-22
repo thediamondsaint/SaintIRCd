@@ -27,7 +27,11 @@ assertions in `tests/harbor.rs`. This paragraph describes that revision, not the
 
 ## Update: client queries and keepalive
 
-See the [current interoperability profile](irc-interop.md) for `NOTICE`, `WHO`, `WHOIS`, `NAMES`, read-only `MODE`, presence, and bounded lists. The server now sends `PING` after idle time and requires a matching PONG, as tested in `tests/harbor.rs`. The greeting also sends LUSERS counts before `422`. Harbor's desktop and an independent Python IRC client library both passed loopback smoke tests.
+See the [current interoperability profile](irc-interop.md) for `NOTICE`, `WHO`, `WHOIS`, `NAMES`, `MODE`, presence, and bounded lists. The server now sends `PING` after idle time and requires a matching PONG, as tested in `tests/harbor.rs`. The greeting also sends LUSERS counts before `422`. Harbor's desktop and an independent Python IRC client library both passed loopback smoke tests.
+
+## Update: channel moderation
+
+The first member of a new room gets operator status. `NAMES`, channel `WHO`, and `WHOIS` now show the corresponding role prefix. In-memory room permissions cover `+o`, `+v`, `+i`, `+m`, `+t`, and operator-only `KICK`. See the current moderation profile above for scope and behavior; the older wire examples below predate role prefixes.
 
 ## 0. How to read this guide
 

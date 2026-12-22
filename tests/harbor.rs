@@ -31,6 +31,97 @@ fn line(client: &mut BufReader<TcpStream>) -> String {
 }
 
 #[test]
+fn channel_operators_control_modes_invitations_voice_and_kicks() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let server = saintircd::Server::default();
+    let open = |nick| {
+        let mut client = connect(&listener);
+        let (socket, _) = listener.accept().unwrap();
+        let state = server.clone();
+        let worker = thread::spawn(move || state.serve(socket));
+        send(
+            &mut client,
+            &format!("NICK {nick}\r\nUSER {nick} 0 * :Test User\r\n"),
+        );
+        assert!(line(&mut client).contains(&format!(" 001 {nick} ")));
+        greeting_tail(&mut client, nick);
+        (client, worker)
+    };
+    let (mut a, wa) = open("Keeper");
+    let (mut b, wb) = open("Guest");
+    send(&mut a, "JOIN #Room\r\n");
+    assert!(line(&mut a).contains(" JOIN #Room"));
+    assert!(line(&mut a).contains(" 353 Keeper = #Room :@Keeper"));
+    assert!(line(&mut a).contains(" 366 Keeper #Room"));
+    send(&mut a, "MODE #room +i\r\n");
+    assert!(line(&mut a).contains(" MODE #Room +i"));
+    send(&mut b, "JOIN #room\r\n");
+    assert!(line(&mut b).contains(" 473 Guest #room "));
+    send(&mut a, "INVITE Guest #room\r\n");
+    assert!(line(&mut a).contains(" 341 Keeper Guest #Room"));
+    assert!(line(&mut b).contains(" INVITE Guest :#Room"));
+    send(
+        &mut b,
+        "JOIN #room\r\nMODE #room +o Guest\r\nKICK #room Keeper\r\n",
+    );
+    assert!(line(&mut a).contains(" JOIN #Room"));
+    assert!(line(&mut b).contains(" JOIN #Room"));
+    assert!(line(&mut b).contains(" 353 Guest = #Room :@Keeper Guest"));
+    assert!(line(&mut b).contains(" 366 Guest #Room"));
+    assert!(line(&mut b).contains(" 482 Guest #room "));
+    assert!(line(&mut b).contains(" 482 Guest #room "));
+    send(&mut a, "MODE #room +t\r\nMODE #room +m\r\n");
+    for mode in ["+t", "+m"] {
+        for peer in [&mut a, &mut b] {
+            assert!(line(peer).contains(&format!(" MODE #Room {mode}")));
+        }
+    }
+    send(
+        &mut b,
+        "MODE #room\r\nTOPIC #room :blocked\r\nPRIVMSG #room :blocked\r\n",
+    );
+    assert!(line(&mut b).contains(" 324 Guest #Room +imnt"));
+    assert!(line(&mut b).contains(" 482 Guest #room "));
+    assert!(line(&mut b).contains(" 404 Guest #room "));
+    send(&mut a, "MODE #room +v guest\r\n");
+    for peer in [&mut a, &mut b] {
+        assert!(line(peer).contains(" MODE #Room +v Guest"));
+    }
+    send(&mut b, "NAMES #room\r\nPRIVMSG #room :allowed\r\n");
+    assert!(line(&mut b).contains(" :@Keeper +Guest"));
+    assert!(line(&mut b).contains(" 366 Guest #Room"));
+    assert!(line(&mut a).contains(" PRIVMSG #Room :allowed"));
+    send(&mut a, "KICK #room guest :done\r\n");
+    for peer in [&mut a, &mut b] {
+        assert!(line(peer).contains(" KICK #Room Guest :done"));
+    }
+    send(&mut b, "JOIN #room\r\n");
+    assert!(line(&mut b).contains(" 473 Guest #room "));
+    send(&mut a, "MODE #room -i\r\n");
+    assert!(line(&mut a).contains(" MODE #Room -i"));
+    send(&mut b, "JOIN #room\r\n");
+    assert!(line(&mut a).contains(" JOIN #Room"));
+    assert!(line(&mut b).contains(" JOIN #Room"));
+    assert!(line(&mut b).contains(" :@Keeper Guest"));
+    assert!(line(&mut b).contains(" 366 Guest #Room"));
+    send(&mut a, "MODE #room +o guest\r\n");
+    for peer in [&mut a, &mut b] {
+        assert!(line(peer).contains(" MODE #Room +o Guest"));
+    }
+    send(&mut b, "MODE #room -o Keeper\r\n");
+    for peer in [&mut a, &mut b] {
+        assert!(line(peer).contains(" MODE #Room -o Keeper"));
+    }
+    send(&mut a, "KICK #room Guest\r\n");
+    assert!(line(&mut a).contains(" 482 Keeper #room "));
+    drop(b);
+    wb.join().unwrap().unwrap();
+    assert!(line(&mut a).contains(" QUIT "));
+    drop(a);
+    wa.join().unwrap().unwrap();
+}
+
+#[test]
 fn channel_lists_and_join_zero_are_supported() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let mut client = connect(&listener);
@@ -42,7 +133,7 @@ fn channel_lists_and_join_zero_are_supported() {
     send(&mut client, "JOIN #One,#Two,#Three\r\n");
     for room in ["#One", "#Two", "#Three"] {
         assert!(line(&mut client).contains(&format!(" JOIN {room}")));
-        assert!(line(&mut client).contains(&format!(" 353 Rooms = {room} :Rooms")));
+        assert!(line(&mut client).contains(&format!(" 353 Rooms = {room} :@Rooms")));
         assert!(line(&mut client).contains(&format!(" 366 Rooms {room} ")));
     }
     send(&mut client, "LIST #two,#missing\r\n");
@@ -177,7 +268,7 @@ fn two_registered_clients_exchange_room_messages_and_see_a_quit() {
     assert_eq!(line(&mut a), ":Alice!Alice@localhost JOIN #Rust\r\n");
     assert_eq!(
         line(&mut a),
-        ":saintircd.local 353 Alice = #Rust :Alice\r\n"
+        ":saintircd.local 353 Alice = #Rust :@Alice\r\n"
     );
     assert!(line(&mut a).starts_with(":saintircd.local 366 Alice #Rust "));
     send(&mut a, "TOPIC #rust\r\n");
@@ -205,24 +296,24 @@ fn two_registered_clients_exchange_room_messages_and_see_a_quit() {
     );
     assert_eq!(
         line(&mut b),
-        ":saintircd.local 353 Bob = #Rust :Alice Bob\r\n"
+        ":saintircd.local 353 Bob = #Rust :@Alice Bob\r\n"
     );
     assert!(line(&mut b).starts_with(":saintircd.local 366 Bob #Rust "));
     send(
         &mut b,
         "NAMES #rust\r\nMODE #rust\r\nWHO #rust\r\nWHOIS alice\r\n",
     );
-    assert!(line(&mut b).contains(" 353 Bob = #Rust :Alice Bob"));
+    assert!(line(&mut b).contains(" 353 Bob = #Rust :@Alice Bob"));
     assert!(line(&mut b).contains(" 366 Bob #Rust "));
     assert!(line(&mut b).contains(" 324 Bob #Rust +n"));
     assert!(
-        line(&mut b).contains(" 352 Bob #Rust Alice localhost saintircd.local Alice H :0 Harbor")
+        line(&mut b).contains(" 352 Bob #Rust Alice localhost saintircd.local Alice H@ :0 Harbor")
     );
     assert!(line(&mut b).contains(" 352 Bob #Rust Bob localhost saintircd.local Bob H :0 Harbor"));
     assert!(line(&mut b).contains(" 315 Bob #rust "));
     assert!(line(&mut b).contains(" 311 Bob Alice Alice localhost * :Harbor"));
     assert!(line(&mut b).contains(" 312 Bob Alice saintircd.local "));
-    assert!(line(&mut b).contains(" 319 Bob Alice :#Rust"));
+    assert!(line(&mut b).contains(" 319 Bob Alice :@#Rust"));
     assert!(line(&mut b).contains(" 318 Bob Alice "));
     send(&mut a, "PRIVMSG Bob,bob,#rust :shared\r\n");
     assert_eq!(

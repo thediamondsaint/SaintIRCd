@@ -146,8 +146,8 @@ impl Registration<'_> {
             3,
             &format!(":This server was started at Unix time {started}"),
         );
-        self.numeric(4, &format!("{SERVER} {VERSION} - n"));
-        self.numeric(5, "CASEMAPPING=rfc1459 CHANTYPES=# NICKLEN=9 CHANNELLEN=50 TOPICLEN=350 :are supported by this server");
+        self.numeric(4, &format!("{SERVER} {VERSION} - imntov ov"));
+        self.numeric(5, "CASEMAPPING=rfc1459 CHANTYPES=# NICKLEN=9 CHANNELLEN=50 TOPICLEN=350 PREFIX=(ov)@+ CHANMODES=,,,imnt MODES=1 :are supported by this server");
         self.lusers(counts.0, counts.1);
         self.numeric(422, ":MOTD File is missing");
     }
@@ -488,6 +488,7 @@ fn serve(server: &State, stream: TcpStream, out: Output) -> io::Result<()> {
             b"ISON",
             b"USERHOST",
             b"INVITE",
+            b"KICK",
         ]
         .iter()
         .any(|name| command.eq_ignore_ascii_case(name))
@@ -542,7 +543,22 @@ fn channel_list(parameter: &[u8]) -> Option<Vec<&str>> {
 fn chat(reg: &Registration<'_>, prefix: &str, command: &[u8], params: &[&[u8]]) {
     let mut shared = reg.server.shared.lock().expect("server state poisoned");
     let hub = &mut shared.hub;
-    if command.eq_ignore_ascii_case(b"INVITE") {
+    if command.eq_ignore_ascii_case(b"KICK") {
+        match params {
+            [name, nick, ..] if params.len() <= 3 && valid_channel(name) && valid_nick(nick) => {
+                if let Err((code, args)) = hub.kick(
+                    reg.id,
+                    prefix,
+                    ascii(name),
+                    ascii(nick),
+                    params.get(2).copied(),
+                ) {
+                    reg.numeric(code, &args);
+                }
+            }
+            _ => reg.numeric(461, "KICK :Expected a channel and nickname"),
+        }
+    } else if command.eq_ignore_ascii_case(b"INVITE") {
         match params {
             [nick, name] if valid_nick(nick) && valid_channel(name) => {
                 if let Err((code, args)) = hub.invite(reg.id, prefix, ascii(nick), ascii(name)) {
@@ -589,8 +605,8 @@ fn chat(reg: &Registration<'_>, prefix: &str, command: &[u8], params: &[&[u8]]) 
         match params {
             [name] if valid_channel(name) => {
                 let name = ascii(name);
-                if let Some(display) = hub.channel_name(name) {
-                    reg.numeric(324, &format!("{display} +n"));
+                if let Some((display, modes)) = hub.channel_modes(name) {
+                    reg.numeric(324, &format!("{display} {modes}"));
                 } else {
                     reg.numeric(403, &format!("{name} :No such channel"));
                 }
@@ -599,6 +615,22 @@ fn chat(reg: &Registration<'_>, prefix: &str, command: &[u8], params: &[&[u8]]) 
                 reg.numeric(221, "+")
             }
             [name] if valid_nick(name) => reg.numeric(502, ":Cannot view mode for other users"),
+            [name, mode, ..]
+                if params.len() <= 3
+                    && valid_channel(name)
+                    && mode.is_ascii()
+                    && params.get(2).is_none_or(|nick| valid_nick(nick)) =>
+            {
+                if let Err((code, args)) = hub.change_mode(
+                    reg.id,
+                    prefix,
+                    ascii(name),
+                    ascii(mode),
+                    params.get(2).map(|nick| ascii(nick)),
+                ) {
+                    reg.numeric(code, &args);
+                }
+            }
             [] => reg.numeric(461, "MODE :Not enough parameters"),
             _ => reg.numeric(481, ":Mode changes are not supported"),
         }
@@ -642,6 +674,7 @@ fn chat(reg: &Registration<'_>, prefix: &str, command: &[u8], params: &[&[u8]]) 
                     let text = match code {
                         403 => "No such channel",
                         442 => "You're not on that channel",
+                        482 => "You're not channel operator",
                         _ => "Topic exceeds 350 bytes",
                     };
                     reg.numeric(code, &format!("{name} :{text}"));
@@ -687,7 +720,12 @@ fn chat(reg: &Registration<'_>, prefix: &str, command: &[u8], params: &[&[u8]]) 
                 if let Some(channels) = channel_list(names) {
                     for name in channels {
                         if let Err(code) = hub.join(reg.id, prefix, name) {
-                            reg.numeric(code, &format!("{name} :Too many channels"));
+                            let text = if code == 473 {
+                                "Cannot join channel (+i)"
+                            } else {
+                                "Too many channels"
+                            };
+                            reg.numeric(code, &format!("{name} :{text}"));
                         }
                     }
                 } else {

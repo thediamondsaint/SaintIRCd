@@ -80,6 +80,13 @@ def main():
                 b.show(b.find("SailorA"))
                 wait(lambda: link in b.transcript.get("1.0", "end"), "Share link displayed unchanged in Harbor")
                 b.show(b.find("#harbor"))
+                assert b.active.members["sailora"] == "@SailorA"
+                a.command("/quote KICK #harbor SailorB :moderation test")
+                wait(lambda: set(a.find("#harbor").members) == {"sailora"} and not b.find("#harbor").members,
+                     "KICK updated both Harbor member lists")
+                b.command("/join #harbor")
+                wait(lambda: set(a.find("#harbor").members) == {"sailora", "sailorb"}
+                     and set(b.find("#harbor").members) == {"sailora", "sailorb"}, "Guest rejoined the open room")
                 a.command("/part #harbor")
                 wait(lambda: set(b.active.members) == {"sailorb"}, "PART removed the peer from the member list")
                 b.command("/part #harbor")

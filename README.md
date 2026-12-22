@@ -16,7 +16,9 @@ cargo run --offline
 
 The server listens on `127.0.0.1:6667`. In Harbor IRC, choose **Connect**, enter that address and port, and **turn off TLS**. Connect with two different nicknames, join the same `#channel` directly or through **Browse channels**, and try channel and private messages or `/part`. The browser shows live rooms, member counts, and topics. Channel members can use `/quote TOPIC #channel :Welcome aboard` to set a topic or `/quote TOPIC #channel :` to clear it.
 
-The server supports legacy and basic IRCv3 CAP registration, `NOTICE`, `INVITE` for existing rooms, `AWAY`, `ISON`, `USERHOST`, and client queries such as `NAMES`, `WHO`, `WHOIS`, read-only `MODE`, `MOTD`, `LUSERS`, and `VERSION`. `JOIN`, `PART`, `LIST`, `NAMES`, and message targets support bounded comma-separated lists; `JOIN 0` leaves all rooms. Idle clients are probed with `PING`. There is no TLS, SASL, channel moderation, federation, or IRCv3 message tagging yet.
+The server supports legacy and basic IRCv3 CAP registration, `NOTICE`, `INVITE`, `AWAY`, `ISON`, `USERHOST`, and client queries such as `NAMES`, `WHO`, `WHOIS`, `MOTD`, `LUSERS`, and `VERSION`. `JOIN`, `PART`, `LIST`, `NAMES`, and message targets support bounded comma-separated lists; `JOIN 0` leaves all rooms. Idle clients are probed with `PING`. There is no TLS, SASL, federation, or IRCv3 message tagging yet.
+
+**Moderation:** the first person in a new channel becomes an operator (`@`). In Harbor, use `/quote MODE #channel +i` for invite-only, `+m` for moderated chat, `+t` for operator-only topic changes, `+v Nick` to grant voice, or `+o Nick` to grant operator status. Use `/quote INVITE Nick #channel` or `/quote KICK #channel Nick :reason`. Modes change one at a time; `+n` is fixed. Grant another operator before leaving if the room needs to remain manageable. Roles do not persist across disconnects or automatic rejoins.
 
 ```sh
 cargo test --offline

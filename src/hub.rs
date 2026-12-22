@@ -2,6 +2,8 @@ use std::collections::{BTreeSet, HashMap};
 
 use crate::{MAX_LINE_BYTES, Output, SERVER, fold};
 
+mod moderation;
+
 #[derive(Default)]
 pub(crate) struct Hub {
     peers: HashMap<u64, Peer>,
@@ -16,10 +18,36 @@ struct Peer {
     out: Output,
 }
 
+#[derive(Default)]
 struct Room {
     name: String,
     members: BTreeSet<u64>,
     topic: Vec<u8>,
+    operators: BTreeSet<u64>,
+    voiced: BTreeSet<u64>,
+    invitations: BTreeSet<u64>,
+    invite_only: bool,
+    moderated: bool,
+    topic_locked: bool,
+}
+
+impl Room {
+    fn remove(&mut self, id: u64) {
+        self.members.remove(&id);
+        self.operators.remove(&id);
+        self.voiced.remove(&id);
+        self.invitations.remove(&id);
+    }
+
+    fn status(&self, id: u64) -> &'static str {
+        if self.operators.contains(&id) {
+            "@"
+        } else if self.voiced.contains(&id) {
+            "+"
+        } else {
+            ""
+        }
+    }
 }
 
 // Leave room for the longest channel name, sender prefix, and numeric fields.
@@ -53,7 +81,7 @@ impl Hub {
     }
 
     pub(crate) fn invite(
-        &self,
+        &mut self,
         id: u64,
         prefix: &str,
         nick: &str,
@@ -61,10 +89,13 @@ impl Hub {
     ) -> Result<(), (u16, String)> {
         let room = self
             .rooms
-            .get(&fold(channel))
+            .get_mut(&fold(channel))
             .ok_or_else(|| (403, format!("{channel} :No such channel")))?;
         if !room.members.contains(&id) {
             return Err((442, format!("{channel} :You're not on that channel")));
+        }
+        if room.invite_only && !room.operators.contains(&id) {
+            return Err((482, format!("{channel} :You're not channel operator")));
         }
         let target = fold(nick);
         let (other_id, other) = self
@@ -77,6 +108,9 @@ impl Hub {
                 443,
                 format!("{} {} :is already on channel", other.nick, room.name),
             ));
+        }
+        if room.invite_only {
+            room.invitations.insert(*other_id);
         }
         let peer = &self.peers[&id];
         peer.out.offer(
@@ -103,6 +137,7 @@ impl Hub {
         let peer = &self.peers[&id];
         match text {
             Some(_) if !room.members.contains(&id) => return Err(442),
+            Some(_) if room.topic_locked && !room.operators.contains(&id) => return Err(482),
             Some(text) if text.len() > MAX_TOPIC_BYTES => return Err(417),
             Some(text) => {
                 room.topic = text.to_vec();
@@ -140,7 +175,7 @@ impl Hub {
         for member in &room.members {
             self.peers[member].out.offer(&frame);
         }
-        room.members.remove(&id);
+        room.remove(id);
         if room.members.is_empty() {
             self.rooms.remove(&key);
         }
@@ -210,12 +245,6 @@ impl Hub {
         ));
     }
 
-    pub(crate) fn channel_name(&self, channel: &str) -> Option<&str> {
-        self.rooms
-            .get(&fold(channel))
-            .map(|room| room.name.as_str())
-    }
-
     pub(crate) fn names(&self, id: u64, channel: &str) {
         let peer = &self.peers[&id];
         let room = self.rooms.get(&fold(channel));
@@ -257,11 +286,11 @@ impl Hub {
     pub(crate) fn who(&self, id: u64, mask: &str) {
         let peer = &self.peers[&id];
         let mut frames = Vec::new();
-        let mut append = |channel: &str, other: &Peer| {
+        let mut append = |channel: &str, other: &Peer, role: &str| {
             let status = if other.away.is_empty() { 'H' } else { 'G' };
             frames.extend(trailing(
                 format!(
-                    ":{SERVER} 352 {} {channel} {} localhost {SERVER} {} {status} :0 ",
+                    ":{SERVER} 352 {} {channel} {} localhost {SERVER} {} {status}{role} :0 ",
                     peer.nick, other.user, other.nick
                 ),
                 &other.realname,
@@ -269,14 +298,14 @@ impl Hub {
         };
         if let Some(room) = self.rooms.get(&fold(mask)) {
             for member in &room.members {
-                append(&room.name, &self.peers[member]);
+                append(&room.name, &self.peers[member], room.status(*member));
             }
         } else if mask == "0" || mask == "*" {
             for other in self.peers.values() {
-                append("*", other);
+                append("*", other, "");
             }
         } else if let Some(other) = self.find_peer(mask) {
-            append("*", other);
+            append("*", other, "");
         }
         frames.extend_from_slice(
             format!(":{SERVER} 315 {} {mask} :End of WHO list\r\n", peer.nick).as_bytes(),
@@ -311,19 +340,20 @@ impl Hub {
                 .rooms
                 .values()
                 .filter(|r| r.members.contains(other_id))
-                .map(|r| r.name.as_str())
+                .map(|r| (r.name.as_str(), r.status(*other_id)))
                 .collect();
             channels.sort_unstable();
             let head = format!(":{SERVER} 319 {req} {nick} :");
             let mut row = head.clone();
-            for channel in channels {
-                if row.len() + channel.len() + 3 > MAX_LINE_BYTES {
+            for (channel, role) in channels {
+                if row.len() + channel.len() + role.len() + 3 > MAX_LINE_BYTES {
                     frames.extend(trailing(row, b""));
                     row = head.clone();
                 }
                 if row.len() > head.len() {
                     row.push(' ');
                 }
+                row.push_str(role);
                 row.push_str(channel);
             }
             if row.len() > head.len() {
@@ -376,9 +406,12 @@ impl Hub {
         }
         let room = self.rooms.entry(key).or_insert_with(|| Room {
             name: name.to_owned(),
-            members: BTreeSet::new(),
-            topic: Vec::new(),
+            operators: BTreeSet::from([id]),
+            ..Room::default()
         });
+        if room.invite_only && !room.invitations.remove(&id) {
+            return Err(473);
+        }
         room.members.insert(id);
         let room = &*room;
         let msg = format!(":{prefix} JOIN {}\r\n", room.name);
@@ -403,9 +436,11 @@ impl Hub {
     ) {
         let head = format!(":{SERVER} 353 {target} {symbol} {room} :");
         let mut row = head.clone();
+        let room = self.rooms.get(&fold(room));
         for member in members {
             let nick = &self.peers[&member].nick;
-            if row.len() + nick.len() + 3 > MAX_LINE_BYTES {
+            let status = room.map_or("", |room| room.status(member));
+            if row.len() + nick.len() + status.len() + 3 > MAX_LINE_BYTES {
                 row.push_str("\r\n");
                 frames.extend_from_slice(row.as_bytes());
                 row = head.clone();
@@ -413,6 +448,7 @@ impl Hub {
             if row.len() > head.len() {
                 row.push(' ');
             }
+            row.push_str(status);
             row.push_str(nick);
         }
         if row.len() > head.len() {
@@ -431,7 +467,7 @@ impl Hub {
     ) -> Result<(), u16> {
         if target.starts_with('#') {
             let room = self.rooms.get(&fold(target)).ok_or(403_u16)?;
-            if !room.members.contains(&id) {
+            if !room.members.contains(&id) || (room.moderated && room.status(id).is_empty()) {
                 return Err(404);
             }
             let frame = relay(prefix, command, &room.name, body)?;
@@ -458,7 +494,7 @@ impl Hub {
         let recipients = self.shared_peers(id);
         self.peers.remove(&id);
         self.rooms.retain(|_, room| {
-            room.members.remove(&id);
+            room.remove(id);
             !room.members.is_empty()
         });
         let head = format!(":{prefix} QUIT :");
