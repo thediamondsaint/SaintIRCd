@@ -41,10 +41,15 @@ The halo daemon appears on the start screen, followed by the listening address a
        _||_     _||_
      ~~~~~~~~~~~~~~~~~
 
-   ▄█▀▀▀    ▄██▄   ▀▀██▀▀  ██▄ ██  ▀▀██▀▀  ▀▀██▀▀  ██▀▀█▄  ▄█▀▀▀▀  ██▀▀█▄
-   ▀█▄▄▄   ██░░██    ██    ██▀███    ██      ██    ██▄▄█▀  ██      ██  ██
-    ░░░██  ██▀▀██    ██    ██ ░██    ██      ██    ██░▀█▄  ██      ██  ██
-    ▀▀▀▀░  ▀▀  ▀▀  ▀▀▀▀▀▀  ▀▀  ▀▀    ▀▀    ▀▀▀▀▀▀  ▀▀  ▀▀  ░▀▀▀▀▀  ▀▀▀▀▀░
+   ▄█▀▀▀    ▄██▄   ▀▀██▀▀  ██▄ ██  ▀▀██▀▀
+   ▀█▄▄▄   ██░░██    ██    ██▀███    ██
+    ░░░██  ██▀▀██    ██    ██ ░██    ██
+    ▀▀▀▀░  ▀▀  ▀▀  ▀▀▀▀▀▀  ▀▀  ▀▀    ▀▀
+
+   ▀▀██▀▀  ██▀▀█▄  ▄█▀▀▀▀  ██▀▀█▄
+     ██    ██▄▄█▀  ██      ██  ██
+     ██    ██░▀█▄  ██      ██  ██
+   ▀▀▀▀▀▀  ▀▀  ▀▀  ░▀▀▀▀▀  ▀▀▀▀▀░
 
    a small single-server IRC daemon
   version    SaintIRCd-0.1.0  (release build)
@@ -57,7 +62,7 @@ SaintIRCd listening on 127.0.0.1:6667 (plaintext)
 
 The same daemon greets every client that connects, as the message of the day: `375`/`372`/`376` carrying the imp, the wordmark and a short command card. `--motd FILE` serves your own greeting instead, `--no-motd` answers `422`, `--plain-art` swaps the block wordmark for an ASCII one for clients that mangle multi-byte characters, `--version` prints the banner and `--help` lists every option.
 
-The wordmark is rendered from a bold 6x7 bitmap font defined in `src/branding.rs` with a drop shadow, so the letterforms have identical weight and spacing, and the imp is placed with mirrored coordinates so its silhouette is symmetric. The glyphs and the imp are the project's own drawing: the popular heavy banner FIGfonts (`ansi_shadow`, `ansi_regular`) ship with no author or licence line, so only the *technique* of heavy stems plus a drop shadow is borrowed from them. Both are covered by tests.
+SAINT is set over IRCD in a bold 6x7 bitmap font defined in `src/branding.rs` with a drop shadow, so the letterforms have identical weight and spacing and the lockup stays narrow, and the imp is placed with mirrored coordinates so its silhouette is symmetric. The glyphs and the imp are the project's own drawing: the popular heavy banner FIGfonts (`ansi_shadow`, `ansi_regular`) ship with no author or licence line, so only the *technique* of heavy stems plus a drop shadow is borrowed from them. Both are covered by tests.
 
 `SHA256SUMS.txt` accompanies the download. The build is a single executable with no runtime dependency beyond Windows itself.
 

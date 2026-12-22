@@ -227,12 +227,30 @@ pub fn banner(plain: bool) -> Vec<String> {
         })
         .collect();
     lines.push(String::new());
-    let mark = if plain {
-        wordmark_ascii("SAINTIRCD")
+    // Stacked: SAINT over IRCD, so the lockup is narrow enough to sit under the
+    // imp rather than sprawling past it.
+    let mark: Vec<String> = if plain {
+        let (top, bottom) = (wordmark_ascii("SAINT"), wordmark_ascii("IRCD"));
+        // One blank row between the words: SAINT's shadow row otherwise touches
+        // IRCD's caps and the two merge into a single mass.
+        top.into_iter()
+            .chain(std::iter::once(String::new()))
+            .chain(bottom)
+            .collect()
     } else {
-        wordmark("SAINTIRCD")
+        let (top, bottom) = (wordmark("SAINT"), wordmark("IRCD"));
+        top.into_iter()
+            .chain(std::iter::once(String::new()))
+            .chain(bottom)
+            .collect()
     };
-    lines.extend(mark.into_iter().map(|row| format!("{margin}{row}")));
+    lines.extend(mark.into_iter().map(|row| {
+        if row.is_empty() {
+            String::new()
+        } else {
+            format!("{margin}{row}")
+        }
+    }));
     lines.push(String::new());
     lines.push(format!("{margin}a small single-server IRC daemon"));
     lines
@@ -330,11 +348,17 @@ mod tests {
 
     #[test]
     fn the_wordmark_renders_every_letter_at_equal_size() {
-        let mark = wordmark("SAINTIRCD");
+        let mark = wordmark("SAINT");
         assert_eq!(mark.len(), 4, "four terminal rows");
-        // Nine glyphs, one blank column run between them, plus the shadow row.
+        // Five glyphs and the blank runs between them, plus the shadow row.
         let widest = mark.iter().map(|row| columns(row)).max().unwrap();
-        assert_eq!(widest, 9 * CELL + 8 * GAP, "unexpected width: {widest}");
+        assert_eq!(widest, 5 * CELL + 4 * GAP, "unexpected width: {widest}");
+        let bottom = wordmark("IRCD");
+        assert_eq!(bottom.len(), 4);
+        assert!(
+            columns(&bottom[0]) < widest,
+            "the lower word must be narrower than the upper one"
+        );
         assert!(
             mark.iter().any(|row| row.contains('\u{2588}')),
             "the wordmark must have solid strokes"
