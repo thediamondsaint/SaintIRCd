@@ -233,6 +233,48 @@ fn channel_operators_control_modes_invitations_voice_and_kicks() {
 }
 
 #[test]
+fn channel_mode_error_numerics_name_the_channel() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let mut client = connect(&listener);
+    let (socket, _) = listener.accept().unwrap();
+    let worker = thread::spawn(move || saintircd::serve_connection(socket));
+    send(&mut client, "NICK Warden\r\nUSER warden 0 * :Warden\r\n");
+    assert!(line(&mut client).contains(" 001 Warden "));
+    greeting_tail(&mut client, "Warden");
+    send(&mut client, "JOIN #Cabin\r\n");
+    assert!(line(&mut client).contains(" JOIN #Cabin"));
+    assert!(line(&mut client).contains(" 353 Warden = #Cabin :@Warden"));
+    assert!(line(&mut client).contains(" 366 Warden #Cabin"));
+    // RFC 2812 472 ERR_UNKNOWNMODE: the rejecting numeric names the channel.
+    send(&mut client, "MODE #Cabin +x\r\n");
+    let unknown = line(&mut client);
+    assert!(unknown.contains(" 472 Warden x "), "got {unknown:?}");
+    assert!(
+        unknown.contains(" #Cabin"),
+        "unknown-mode numeric must name the channel, got {unknown:?}"
+    );
+    // Fill the ban list (MAX_BANS = 32), then the next mask is rejected with RFC 2812 478.
+    for index in 0..32 {
+        send(&mut client, &format!("MODE #Cabin +b flood{index}!u@h\r\n"));
+        let broadcast = line(&mut client);
+        assert!(
+            broadcast.contains(&format!(" MODE #Cabin +b flood{index}!u@h")),
+            "got {broadcast:?}"
+        );
+    }
+    send(&mut client, "MODE #Cabin +b overflow!u@h\r\n");
+    let full = line(&mut client);
+    assert!(
+        full.contains(" 478 Warden #Cabin b "),
+        "ban-list-full numeric must carry the mode letter, got {full:?}"
+    );
+    send(&mut client, "QUIT\r\n");
+    assert!(line(&mut client).starts_with("ERROR"));
+    drop(client);
+    worker.join().unwrap().unwrap();
+}
+
+#[test]
 fn channel_lists_and_join_zero_are_supported() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let mut client = connect(&listener);

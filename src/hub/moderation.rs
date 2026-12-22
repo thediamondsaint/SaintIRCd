@@ -169,7 +169,7 @@ impl Hub {
                 let position = room.bans.iter().position(|old| fold(old) == key);
                 match (enable, position) {
                     (true, None) if room.bans.len() == MAX_BANS => {
-                        return Err((478, format!("{channel} {mask} :Channel ban list is full")));
+                        return Err((478, format!("{channel} b :Channel ban list is full")));
                     }
                     (true, None) => {
                         room.bans.push(mask.clone());
@@ -228,7 +228,12 @@ impl Hub {
                     "MODE :Wrong number of parameters for that mode".to_owned(),
                 ));
             }
-            _ => return Err((472, format!("{} :Unknown channel mode", char::from(*flag)))),
+            _ => {
+                return Err((
+                    472,
+                    format!("{} :Unknown channel mode for {channel}", char::from(*flag)),
+                ));
+            }
         };
         if changed {
             let mut message = format!(":{prefix} MODE {} {mode}", room.name);
