@@ -14,7 +14,7 @@ A small, single-server IRC daemon written from scratch in Rust. The current buil
 cargo run --offline
 ```
 
-The server listens on `127.0.0.1:6667`. In Harbor IRC, choose **Connect**, enter that address and port, and **turn off TLS**. Connect with two different nicknames, join the same `#channel` directly or through **Browse channels**, and try channel and private messages or `/part`. The browser shows live rooms, member counts, and topics. Channel members can use `/quote TOPIC #channel :Welcome aboard` to set a topic or `/quote TOPIC #channel :` to clear it. The full modern greeting and TLS are not implemented yet.
+The server listens on `127.0.0.1:6667`. In Harbor IRC, choose **Connect**, enter that address and port, and **turn off TLS**. Connect with two different nicknames, join the same `#channel` directly or through **Browse channels**, and try channel and private messages or `/part`. The browser shows live rooms, member counts, and topics. Channel members can use `/quote TOPIC #channel :Welcome aboard` to set a topic or `/quote TOPIC #channel :` to clear it. Registration now supports legacy clients and the basic IRCv3 `CAP` handshake, with `001`–`005` and a no-MOTD reply (`422`). TLS, SASL, and optional IRCv3 features such as message tags are not implemented.
 
 ```sh
 cargo test --offline
@@ -36,6 +36,8 @@ With Harbor's Python source and Tk available, the desktop smoke test can run aga
 [IRC protocol notes](docs/irc-protocol.md) map the RFC wire rules, commands, and numerics to the SaintIRCd milestones. The original RFC texts are saved under `docs/rfc/`. The [acceptance and interoperability checklist](docs/irc-interop.md) adds concrete wire fixtures, concurrency checks, and the real-client test plan.
 
 ## Build order
+
+See the [file-sharing design](docs/file-sharing-design.md) for options after core client compatibility.
 
 | Slice | Acceptance check |
 | --- | --- |

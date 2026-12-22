@@ -7,6 +7,7 @@ use std::sync::{
     mpsc::{SyncSender, sync_channel},
 };
 use std::thread;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 mod hub;
 mod protocol;
@@ -43,6 +44,9 @@ struct Registration<'a> {
     nick: Option<String>,
     user: Option<String>,
     reason: String,
+    registered: bool,
+    cap_pending: bool,
+    cap_notify: bool,
 }
 
 impl Registration<'_> {
@@ -61,6 +65,80 @@ impl Registration<'_> {
     fn numeric(&self, code: u16, args: &str) {
         self.out
             .offer(format!(":{SERVER} {code:03} {} {args}\r\n", self.target()).as_bytes());
+    }
+
+    fn cap_reply(&self, action: &str, payload: &[u8]) {
+        let mut frame = format!(":{SERVER} CAP {} {action} :", self.target()).into_bytes();
+        if frame.len() + payload.len() + 2 > MAX_LINE_BYTES {
+            self.numeric(417, ":Capability list too long");
+            return;
+        }
+        frame.extend_from_slice(payload);
+        frame.extend_from_slice(b"\r\n");
+        self.out.offer(&frame);
+    }
+
+    fn cap(&mut self, params: &[&[u8]]) {
+        let Some(sub) = params.first() else {
+            self.numeric(461, "CAP :Not enough parameters");
+            return;
+        };
+        if sub.eq_ignore_ascii_case(b"LS") {
+            self.cap_pending |= !self.registered;
+            self.cap_notify |= params
+                .get(1)
+                .and_then(|v| std::str::from_utf8(v).ok())
+                .and_then(|v| v.parse::<u32>().ok())
+                .is_some_and(|v| v >= 302);
+            self.cap_reply("LS", b"");
+        } else if sub.eq_ignore_ascii_case(b"LIST") {
+            self.cap_reply("LIST", b"");
+        } else if sub.eq_ignore_ascii_case(b"REQ") {
+            self.cap_pending |= !self.registered;
+            if let Some(request) = params.get(1) {
+                let action = if self.cap_notify && *request == b"cap-notify" {
+                    "ACK"
+                } else {
+                    "NAK"
+                };
+                self.cap_reply(action, request);
+            } else {
+                self.numeric(461, "CAP :Not enough parameters");
+            }
+        } else if sub.eq_ignore_ascii_case(b"END") {
+            self.cap_pending = false;
+        } else {
+            let invalid = std::str::from_utf8(sub)
+                .ok()
+                .filter(|s| s.len() <= 32 && s.bytes().all(|b| b.is_ascii_alphabetic()))
+                .unwrap_or("*");
+            self.numeric(410, &format!("{invalid} :Invalid CAP subcommand"));
+        }
+    }
+
+    fn welcome(&self, prefix: &str) {
+        let version = concat!("SaintIRCd-", env!("CARGO_PKG_VERSION"));
+        self.numeric(
+            1,
+            &format!(":Welcome to the Internet Relay Network {prefix}"),
+        );
+        self.numeric(
+            2,
+            &format!(":Your host is {SERVER}, running version {version}"),
+        );
+        let started = self
+            .server
+            .started
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        self.numeric(
+            3,
+            &format!(":This server was started at Unix time {started}"),
+        );
+        self.numeric(4, &format!("{SERVER} {version} - -"));
+        self.numeric(5, "CASEMAPPING=rfc1459 CHANTYPES=# NICKLEN=9 CHANNELLEN=50 TOPICLEN=350 :are supported by this server");
+        self.numeric(422, ":MOTD File is missing");
     }
 
     fn reserve_nick(&mut self, nick: &str, old_prefix: Option<&str>) -> bool {
@@ -86,7 +164,9 @@ impl Registration<'_> {
 impl Drop for Registration<'_> {
     fn drop(&mut self) {
         let mut shared = self.server.shared.lock().expect("server state poisoned");
-        if let Some(prefix) = self.prefix() {
+        if self.registered
+            && let Some(prefix) = self.prefix()
+        {
             shared.hub.leave(self.id, &prefix, &self.reason);
         }
         if let Some(nick) = &self.nick {
@@ -134,10 +214,20 @@ fn valid_channel(name: &[u8]) -> bool {
             .all(|&b| b.is_ascii_graphic() && !matches!(b, b',' | b':'))
 }
 
-#[derive(Default)]
 struct State {
     ids: AtomicU64,
     shared: Mutex<Shared>,
+    started: SystemTime,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            ids: AtomicU64::new(0),
+            shared: Mutex::default(),
+            started: SystemTime::now(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -187,6 +277,9 @@ fn serve(server: &State, stream: TcpStream, out: Output) -> io::Result<()> {
         nick: None,
         user: None,
         reason: "Connection closed".to_owned(),
+        registered: false,
+        cap_pending: false,
+        cap_notify: false,
     };
     loop {
         line.clear();
@@ -211,8 +304,10 @@ fn serve(server: &State, stream: TcpStream, out: Output) -> io::Result<()> {
         };
         let command = message.command;
         let params = message.params.as_slice();
-        let before = reg.prefix();
-        if command.eq_ignore_ascii_case(b"PING") {
+        let before = if reg.registered { reg.prefix() } else { None };
+        if command.eq_ignore_ascii_case(b"CAP") {
+            reg.cap(params);
+        } else if command.eq_ignore_ascii_case(b"PING") {
             if let Some(token) = params.first() {
                 let mut response = Vec::with_capacity(MAX_LINE_BYTES);
                 if b"PONG :\r\n".len() + token.len() > MAX_LINE_BYTES {
@@ -268,17 +363,16 @@ fn serve(server: &State, stream: TcpStream, out: Output) -> io::Result<()> {
                 reg.numeric(451, ":You have not registered");
             }
         }
-        if before.is_none()
+        if !reg.registered
+            && !reg.cap_pending
             && let Some(prefix) = reg.prefix()
         {
             let mut shared = server.shared.lock().expect("server state poisoned");
             shared
                 .hub
                 .add(reg.id, reg.target().to_owned(), reg.out.clone());
-            reg.numeric(
-                1,
-                &format!(":Welcome to the Internet Relay Network {prefix}"),
-            );
+            reg.registered = true;
+            reg.welcome(&prefix);
         }
     }
 }

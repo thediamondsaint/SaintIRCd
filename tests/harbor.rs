@@ -31,6 +31,43 @@ fn line(client: &mut BufReader<TcpStream>) -> String {
 }
 
 #[test]
+fn cap_delays_welcome_and_reports_unsupported_capabilities() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let mut client = connect(&listener);
+    let (socket, _) = listener.accept().unwrap();
+    let worker = thread::spawn(move || saintircd::serve_connection(socket));
+    send(
+        &mut client,
+        "CAP LS 302\r\nNICK Modern\r\nUSER modern 0 * :Modern Client\r\nCAP REQ :sasl message-tags\r\nPING :waiting\r\n",
+    );
+    assert_eq!(line(&mut client), ":saintircd.local CAP * LS :\r\n");
+    assert_eq!(
+        line(&mut client),
+        ":saintircd.local CAP Modern NAK :sasl message-tags\r\n"
+    );
+    assert_eq!(line(&mut client), "PONG :waiting\r\n");
+    send(&mut client, "CAP END\r\nCAP END\r\nPING :ready\r\n");
+    assert!(line(&mut client).starts_with(":saintircd.local 001 Modern "));
+    greeting_tail(&mut client, "Modern");
+    assert_eq!(line(&mut client), "PONG :ready\r\n");
+    drop(client);
+    worker.join().unwrap().unwrap();
+}
+
+fn greeting_tail(client: &mut BufReader<TcpStream>, nick: &str) {
+    for code in ["002", "003", "004", "005", "422"] {
+        let reply = line(client);
+        assert!(
+            reply.starts_with(&format!(":saintircd.local {code} {nick} ")),
+            "{reply:?}"
+        );
+        if code == "005" {
+            assert!(reply.contains("CASEMAPPING=rfc1459 CHANTYPES=# NICKLEN=9"));
+        }
+    }
+}
+
+#[test]
 fn two_registered_clients_exchange_room_messages_and_see_a_quit() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let server = saintircd::Server::default();
@@ -44,6 +81,7 @@ fn two_registered_clients_exchange_room_messages_and_see_a_quit() {
             &format!("NICK {nick}\r\nUSER {nick} 0 * :Harbor\r\n"),
         );
         assert!(line(&mut client).starts_with(&format!(":saintircd.local 001 {nick} ")));
+        greeting_tail(&mut client, nick);
         (client, worker)
     };
     let (mut a, first) = open("Alice");
@@ -153,6 +191,7 @@ fn overlapping_clients_cannot_reserve_the_same_folded_nick() {
     worker.join().unwrap().unwrap();
     send(&mut b, "NICK rust{\r\n");
     assert!(line(&mut b).starts_with(":saintircd.local 001 rust{ "));
+    greeting_tail(&mut b, "rust{");
     drop(b);
     other.join().unwrap().unwrap();
 }
@@ -175,6 +214,7 @@ fn welcome_requires_both_fields_and_is_sent_only_once() {
             line(&mut client),
             ":saintircd.local 001 Harbor :Welcome to the Internet Relay Network Harbor!sailor@localhost\r\n"
         );
+        greeting_tail(&mut client, "Harbor");
         send(&mut client, "USER sailor 0 * :Again\r\nPING :after\r\n");
         assert!(line(&mut client).starts_with(":saintircd.local 462 Harbor "));
         assert_eq!(line(&mut client), "PONG :after\r\n");
