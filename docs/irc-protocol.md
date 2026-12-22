@@ -13,7 +13,7 @@ Use **RFC 2812** as the client-wire baseline. It is Informational and updates **
 
 **Existing PING milestone:** RFC 2812 §§3.7.2–3.7.3 specify `PING <server1> [<server2>]`, `PONG <server> [<server2>]`, prompt replies, and idle keepalive behavior.[1] The present one-token echo is a loopback test subset; it does not implement server-originated keepalives, forwarding, or the RFC's full server-name semantics.
 
-## 2. Registration — next implementation slice
+## 2. Registration — core implemented
 
 | Command or event | Extracted rule and chosen scope |
 | --- | --- |
@@ -22,9 +22,9 @@ Use **RFC 2812** as the client-wire baseline. It is Informational and updates **
 | Second valid registration field | `NICK` and `USER` together complete registration; RFC 2812 §3.1 recommends NICK first and specifies `001 RPL_WELCOME` with the full `nick!user@host` identifier.[1][2] Accept either order; send `001` once, on the transition to registered. `PASS` is optional in the RFC; do not require or implement it in this localhost slice.[1] |
 | Invalid input / state | RFC 2812 §§3.1.2–3.1.3, 5.2: `431 ERR_NONICKNAMEGIVEN`, `432 ERR_ERRONEUSNICKNAME`, `433 ERR_NICKNAMEINUSE`, `461 ERR_NEEDMOREPARAMS`, `462 ERR_ALREADYREGISTRED`; `451 ERR_NOTREGISTERED` is available for pre-registration commands.[1] Use `433` for local duplicate requests, not the network nickname-collision path. Gate chat commands on registration. |
 
-**Tests to write first:** neither field alone emits `001`; both orders emit exactly one `001`; malformed `NICK`/`USER` gets the intended numeric; two open sockets cannot reserve the same case-folded nickname, even before registration; repeated `USER` after registration yields `462`; disconnect releases the reserved nickname. The duplicate test requires overlapping sessions, which the current serial listener does not support. Add `002`–`004` in a separate client-interoperability pass as needed (defined in RFC 2812 §5.1).[1]
+**Verified:** neither field alone emits `001`; both orders emit exactly one `001`; a second socket cannot reserve the same case-folded nickname, even before registration; repeated `USER` after registration yields `462`; disconnect releases the reserved nickname. Further input-error coverage and `002`–`004` remain separate work (the latter are defined in RFC 2812 §5.1).[1]
 
-## 3. Two-client channel chat — extraction started
+## 3. Two-client channel chat — basic flow implemented
 
 | Command or event | Extracted rule and chosen scope |
 | --- | --- |

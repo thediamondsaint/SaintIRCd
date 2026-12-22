@@ -1,12 +1,193 @@
+use std::collections::HashSet;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{Shutdown, TcpStream};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, Ordering},
+    mpsc::{SyncSender, sync_channel},
+};
+use std::thread;
+
+mod hub;
+mod protocol;
+use hub::Hub;
+use protocol::parse_client;
 
 const MAX_LINE_BYTES: usize = 512;
+const SERVER: &str = "saintircd.local";
+const QUEUE_DEPTH: usize = 64;
 
-/// Serve the initial IRC subset on one connected socket until EOF or invalid framing.
+#[derive(Clone)]
+struct Output {
+    socket: Arc<TcpStream>,
+    queue: SyncSender<Vec<u8>>,
+}
+
+impl Output {
+    fn offer(&self, frame: &[u8]) {
+        debug_assert!(frame.len() <= MAX_LINE_BYTES);
+        self.offer_batch(frame.to_vec());
+    }
+
+    fn offer_batch(&self, frames: Vec<u8>) {
+        if self.queue.try_send(frames).is_err() {
+            let _ = self.socket.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+struct Registration<'a> {
+    server: &'a State,
+    id: u64,
+    out: Output,
+    nick: Option<String>,
+    user: Option<String>,
+    reason: String,
+}
+
+impl Registration<'_> {
+    fn prefix(&self) -> Option<String> {
+        Some(format!(
+            "{}!{}@localhost",
+            self.nick.as_ref()?,
+            self.user.as_ref()?
+        ))
+    }
+
+    fn target(&self) -> &str {
+        self.nick.as_deref().unwrap_or("*")
+    }
+
+    fn numeric(&self, code: u16, args: &str) {
+        self.out
+            .offer(format!(":{SERVER} {code:03} {} {args}\r\n", self.target()).as_bytes());
+    }
+
+    fn reserve_nick(&mut self, nick: &str, old_prefix: Option<&str>) -> bool {
+        let key = fold(nick);
+        let old = self.nick.as_deref().map(fold);
+        let mut shared = self.server.shared.lock().expect("server state poisoned");
+        if old.as_ref() != Some(&key) {
+            if !shared.nicks.insert(key) {
+                return false;
+            }
+            if let Some(previous) = old {
+                shared.nicks.remove(&previous);
+            }
+        }
+        self.nick = Some(nick.to_owned());
+        if let Some(prefix) = old_prefix {
+            shared.hub.rename(self.id, prefix, nick);
+        }
+        true
+    }
+}
+
+impl Drop for Registration<'_> {
+    fn drop(&mut self) {
+        let mut shared = self.server.shared.lock().expect("server state poisoned");
+        if let Some(prefix) = self.prefix() {
+            shared.hub.leave(self.id, &prefix, &self.reason);
+        }
+        if let Some(nick) = &self.nick {
+            shared.nicks.remove(&fold(nick));
+        }
+    }
+}
+
+fn fold(name: &str) -> String {
+    name.chars()
+        .map(|ch| match ch {
+            '[' => '{',
+            ']' => '}',
+            '\\' => '|',
+            '~' => '^',
+            other => other.to_ascii_lowercase(),
+        })
+        .collect()
+}
+
+fn valid_nick(nick: &[u8]) -> bool {
+    let special = |byte| matches!(byte, b'['..=b'`' | b'{'..=b'}');
+    let initial = |byte: u8| byte.is_ascii_alphabetic() || special(byte);
+    nick.split_first().is_some_and(|(&first, rest)| {
+        nick.len() <= 9
+            && initial(first)
+            && rest
+                .iter()
+                .all(|&byte| initial(byte) || byte.is_ascii_digit() || byte == b'-')
+    })
+}
+
+fn valid_user(user: &[u8]) -> bool {
+    (1..=32).contains(&user.len())
+        && user
+            .iter()
+            .all(|&byte| byte.is_ascii_graphic() && !matches!(byte, b'!' | b'@' | b':'))
+}
+
+fn valid_channel(name: &[u8]) -> bool {
+    (2..=50).contains(&name.len())
+        && name[0] == b'#'
+        && name[1..]
+            .iter()
+            .all(|&b| b.is_ascii_graphic() && !matches!(b, b',' | b':'))
+}
+
+#[derive(Default)]
+struct State {
+    ids: AtomicU64,
+    shared: Mutex<Shared>,
+}
+
+#[derive(Default)]
+struct Shared {
+    nicks: HashSet<String>,
+    hub: Hub,
+}
+
+/// Shared nickname and room state for overlapping connections.
+#[derive(Default, Clone)]
+pub struct Server(Arc<State>);
+
+impl Server {
+    pub fn serve(&self, stream: TcpStream) -> io::Result<()> {
+        let socket = Arc::new(stream.try_clone()?);
+        let (queue, receiver) = sync_channel::<Vec<u8>>(QUEUE_DEPTH);
+        thread::scope(|scope| {
+            let writer_socket = Arc::clone(&socket);
+            let writer = thread::Builder::new().spawn_scoped(scope, move || {
+                let mut writer = &*writer_socket;
+                for frame in receiver {
+                    if let Err(error) = writer.write_all(&frame) {
+                        let _ = writer_socket.shutdown(Shutdown::Both);
+                        return Err(error);
+                    }
+                }
+                Ok(())
+            })?;
+            let result = serve(&self.0, stream, Output { socket, queue });
+            result.and(writer.join().expect("socket writer panicked"))
+        })
+    }
+}
+
+/// Serve one connected socket with isolated state.
 pub fn serve_connection(stream: TcpStream) -> io::Result<()> {
+    Server::default().serve(stream)
+}
+
+fn serve(server: &State, stream: TcpStream, out: Output) -> io::Result<()> {
     let mut reader = BufReader::with_capacity(MAX_LINE_BYTES, stream);
     let mut line = Vec::with_capacity(MAX_LINE_BYTES);
+    let mut reg = Registration {
+        server,
+        out,
+        id: server.ids.fetch_add(1, Ordering::Relaxed),
+        nick: None,
+        user: None,
+        reason: "Connection closed".to_owned(),
+    };
     loop {
         line.clear();
         if (&mut reader)
@@ -25,32 +206,144 @@ pub fn serve_connection(stream: TcpStream) -> io::Result<()> {
                 "invalid IRC line",
             ));
         }
-
-        if let Some(token) = ping_token(message) {
-            let writer = reader.get_mut();
-            let prefix = if b"PONG :\r\n".len() + token.len() > MAX_LINE_BYTES {
-                b"PONG ".as_slice()
+        let Some(message) = parse_client(message) else {
+            continue;
+        };
+        let command = message.command;
+        let params = message.params.as_slice();
+        let before = reg.prefix();
+        if command.eq_ignore_ascii_case(b"PING") {
+            if let Some(token) = params.first() {
+                let mut response = Vec::with_capacity(MAX_LINE_BYTES);
+                if b"PONG :\r\n".len() + token.len() > MAX_LINE_BYTES {
+                    response.extend_from_slice(b"PONG ");
+                } else {
+                    response.extend_from_slice(b"PONG :");
+                }
+                response.extend_from_slice(token);
+                response.extend_from_slice(b"\r\n");
+                reg.out.offer(&response);
+            }
+        } else if command.eq_ignore_ascii_case(b"NICK") {
+            match params.first().filter(|nick| !nick.is_empty()) {
+                None => reg.numeric(431, ":No nickname given"),
+                Some(nick) if valid_nick(nick) => {
+                    let nick = std::str::from_utf8(nick).expect("validated ASCII");
+                    if reg.target() != nick && !reg.reserve_nick(nick, before.as_deref()) {
+                        reg.numeric(433, &format!("{nick} :Nickname is already in use"));
+                    }
+                }
+                Some(_) => reg.numeric(432, "* :Erroneous nickname"),
+            }
+        } else if command.eq_ignore_ascii_case(b"USER") {
+            if before.is_some() {
+                reg.numeric(462, ":You already registered");
+            } else if let [user, mode, _unused, _realname] = params
+                && valid_user(user)
+                && !mode.is_empty()
+                && mode.iter().all(u8::is_ascii_digit)
+            {
+                reg.user = Some(
+                    std::str::from_utf8(user)
+                        .expect("validated ASCII")
+                        .to_owned(),
+                );
             } else {
-                b"PONG :".as_slice()
-            };
-            writer.write_all(prefix)?;
-            writer.write_all(token)?;
-            writer.write_all(b"\r\n")?;
+                reg.numeric(461, "USER :Invalid or missing parameters");
+            }
+        } else if command.eq_ignore_ascii_case(b"QUIT") {
+            reg.reason = format!(
+                "Quit: {}",
+                String::from_utf8_lossy(params.first().copied().unwrap_or_default())
+            );
+            reg.out.offer(b"ERROR :Closing Link\r\n");
+            return Ok(());
+        } else if [b"JOIN".as_slice(), b"PRIVMSG", b"PART", b"LIST"]
+            .iter()
+            .any(|name| command.eq_ignore_ascii_case(name))
+        {
+            if let Some(prefix) = &before {
+                chat(&reg, prefix, command, params);
+            } else {
+                reg.numeric(451, ":You have not registered");
+            }
+        }
+        if before.is_none()
+            && let Some(prefix) = reg.prefix()
+        {
+            let mut shared = server.shared.lock().expect("server state poisoned");
+            shared
+                .hub
+                .add(reg.id, reg.target().to_owned(), reg.out.clone());
+            reg.numeric(
+                1,
+                &format!(":Welcome to the Internet Relay Network {prefix}"),
+            );
         }
     }
 }
 
-fn ping_token(message: &[u8]) -> Option<&[u8]> {
-    let separator = message.iter().position(|&byte| byte == b' ')?;
-    if !message[..separator].eq_ignore_ascii_case(b"PING") {
-        return None;
-    }
-    let params = &message[separator + 1..];
-    let start = params.iter().position(|&byte| byte != b' ')?;
-    let params = &params[start..];
-    if let Some(trailing) = params.strip_prefix(b":") {
-        Some(trailing)
+fn chat(reg: &Registration<'_>, prefix: &str, command: &[u8], params: &[&[u8]]) {
+    let mut shared = reg.server.shared.lock().expect("server state poisoned");
+    let hub = &mut shared.hub;
+    if command.eq_ignore_ascii_case(b"LIST") {
+        if params.is_empty() {
+            hub.list(reg.id);
+        } else {
+            reg.numeric(461, "LIST :Only unfiltered LIST is supported");
+        }
+    } else if command.eq_ignore_ascii_case(b"PART") {
+        match params {
+            [name, ..] if params.len() <= 2 && valid_channel(name) => {
+                let name = std::str::from_utf8(name).expect("validated ASCII");
+                if let Err(code) = hub.part(reg.id, prefix, name, params.get(1).copied()) {
+                    let text = match code {
+                        403 => "No such channel",
+                        442 => "You're not on that channel",
+                        _ => "Message too long after adding sender prefix",
+                    };
+                    reg.numeric(code, &format!("{name} :{text}"));
+                }
+            }
+            [] => reg.numeric(461, "PART :Not enough parameters"),
+            _ => reg.numeric(403, "* :Unsupported channel name or PART form"),
+        }
+    } else if command.eq_ignore_ascii_case(b"JOIN") {
+        match params {
+            [name] if valid_channel(name) => {
+                let name = std::str::from_utf8(name).expect("validated ASCII");
+                if let Err(code) = hub.join(reg.id, prefix, name) {
+                    reg.numeric(code, &format!("{name} :Too many channels"));
+                }
+            }
+            [] => reg.numeric(461, "JOIN :Not enough parameters"),
+            _ => reg.numeric(403, "* :Unsupported channel name or JOIN form"),
+        }
     } else {
-        params.split(|&byte| byte == b' ').next()
+        let Some(target) = params.first().filter(|target| !target.is_empty()) else {
+            reg.numeric(411, ":No recipient given (PRIVMSG)");
+            return;
+        };
+        let Some(body) = params.get(1).filter(|text| !text.is_empty()) else {
+            reg.numeric(412, ":No text to send");
+            return;
+        };
+        if !valid_nick(target) && !valid_channel(target) {
+            reg.numeric(
+                if target.starts_with(b"#") { 403 } else { 401 },
+                "* :No such nick or channel",
+            );
+            return;
+        }
+        let target = std::str::from_utf8(target).expect("validated ASCII");
+        if let Err(code) = hub.message(reg.id, prefix, target, body) {
+            let text = match code {
+                401 => "No such nick",
+                403 => "No such channel",
+                404 => "Cannot send to channel",
+                _ => "Message too long after adding sender prefix",
+            };
+            reg.numeric(code, &format!("{target} :{text}"));
+        }
     }
 }

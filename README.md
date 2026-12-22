@@ -4,7 +4,7 @@
 
 **A little daemon with a halo.**
 
-A small, single-server IRC daemon written from scratch in Rust. The first release goal is local, in-memory chat, not a public or fully IRC-compatible service. The current build is the `PING`/`PONG` prototype.
+A small, single-server IRC daemon written from scratch in Rust. The current build supports local, in-memory chat. Harbor IRC is the first compatibility target; this is not a public or fully IRC-compatible server.
 
 [Project site](https://thediamondsaint.github.io/SaintIRCd/) · [Build roadmap](#build-order)
 
@@ -14,13 +14,15 @@ A small, single-server IRC daemon written from scratch in Rust. The first releas
 cargo run --offline
 ```
 
-The first slice listens on `127.0.0.1:6667`, serves one connection at a time, and supports `PING`/`PONG` only. A raw TCP client can send `PING :hello\r\n` and read `PONG :hello\r\n`. Registration and chat are not implemented yet.
+The server listens on `127.0.0.1:6667`. In Harbor IRC, choose **Connect**, enter that address and port, and **turn off TLS**. Connect with two different nicknames, join the same `#channel` directly or through **Browse channels**, and try channel and private messages or `/part`. The browser shows live rooms and member counts; topics, the full modern greeting, and TLS are not implemented yet.
 
 ```sh
 cargo test --offline
 cargo fmt -- --check
 cargo clippy --offline --all-targets -- -D warnings
 ```
+
+With Harbor's Python source and Tk available, the desktop smoke test can run against a fresh server process (leave port 6667 free): `python -B tests/harbor_ui.py PATH_TO_HARBOR target/debug/saintircd.exe`. Build the debug executable with `cargo build --offline` first.
 
 ## Concepts
 

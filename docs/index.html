@@ -26,7 +26,7 @@ figure{margin:0;position:relative;border:1px solid var(--edge);background-color:
     <figure><img src="assets/halo-daemon.svg" width="384" height="364" alt="A grinning rust-orange daemon with horns, a pointed tail and a golden halo"><figcaption>FIELD GUIDE / THE HALO DAEMON</figcaption></figure>
   </div>
   <section class="section" id="wire"><div class="wrap split">
-    <div><p class="overline">01 / On the wire</p><h2>It answers.</h2><p>The current build runs on <code>127.0.0.1:6667</code> and answers <code>PING</code> with <code>PONG</code>. Tests cover split commands, multiple commands in a single write, and the 512-byte line limit.</p><p>This is a local protocol prototype. It serves one connection at a time; registration and chat are not implemented yet.</p></div>
+    <div><p class="overline">01 / On the wire</p><h2>It talks.</h2><p>Two Harbor IRC connections registered, joined a room, and exchanged channel and private messages over <code>127.0.0.1:6667</code>. The daemon still runs locally, without TLS.</p><p>Rust tests check split commands, the 512-byte line limit, nickname collisions, and the chat flow.</p></div>
     <div class="terminal"><div>LOCAL SESSION · EXAMPLE EXCHANGE</div><pre><code>$ cargo run --offline
 SaintIRCd listening on 127.0.0.1:6667
 
@@ -37,9 +37,10 @@ SaintIRCd listening on 127.0.0.1:6667
     <div><p class="overline">02 / Build log</p><h2>From first reply to a room full of people.</h2><p>Each milestone has a wire-level test before it gets called done. The goal is small, dependable rooms, not a pile of server features nobody asked for.</p><a href="https://github.com/thediamondsaint/SaintIRCd/blob/main/docs/irc-protocol.md">Read the protocol notes &rarr;</a></div>
     <ol class="log">
       <li><span class="state">Verified</span><div><strong>Framing and PING/PONG</strong><p>Dependency-free Rust, a bounded line reader, and TCP integration tests.</p></div></li>
-      <li><span class="state">Next</span><div><strong>Registration</strong><p><code>NICK</code>, <code>USER</code>, welcome replies, and nickname ownership across sessions.</p></div></li>
-      <li><span class="state">Planned</span><div><strong>Two-client chat</strong><p><code>JOIN</code>, <code>PRIVMSG</code>, and clean departures.</p></div></li>
-      <li><span class="state">Planned</span><div><strong>Real-client compatibility</strong><p>Test an actual IRC client against the greeting, channel flow, and keepalive.</p></div></li>
+      <li><span class="state">Verified</span><div><strong>Registration</strong><p><code>NICK</code>, <code>USER</code>, the <code>001</code> welcome, and nickname ownership across sessions.</p></div></li>
+      <li><span class="state">Verified</span><div><strong>Two-client chat</strong><p>Harbor's connection code exercised <code>JOIN</code>, member lists, channel and private messages, and <code>QUIT</code>.</p></div></li>
+      <li><span class="state">Verified</span><div><strong>Harbor desktop flow</strong><p>Two desktop sessions connected, joined via the channel browser, displayed chat, and removed the empty room after <code>PART</code>.</p></div></li>
+      <li><span class="state">Next</span><div><strong>Topics and compatibility</strong><p>Show room topics in Harbor, then broaden the client greeting and add keepalive.</p></div></li>
     </ol>
   </div></section>
 </main>

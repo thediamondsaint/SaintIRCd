@@ -7,6 +7,8 @@ Use Modern IRC and the IRCv3 CAP specification for the compatibility pass.[4][5]
 
 ## A. Raw TCP milestone
 
+The loopback smoke test against two Harbor connection instances covered `001`, `JOIN`, `353`/`366`, channel and private messages, and peer `QUIT`. The separate Tk desktop smoke test exercised browser `LIST` (`321`/`322`/`323`), joining a selected channel, member display, rendered chat, and `PART` cleanup. LIST currently takes no filters and shows empty topics; Harbor filters the rows locally. The full greeting, topics, and TLS remain outside the verified scope. The tables below describe the broader acceptance checklist, not just shipped commands.
+
 | Area | What must be exercised |
 | --- | --- |
 | Parser and serializer | Existing fragmented and batched reads; 512 accepted / 513 rejected; empty CRLF ignored; NUL rejected; non-UTF-8 parameter bytes preserved; repeated separators tolerated; empty trailing parameter preserved; all legal parameter slots; malformed command, forged prefix, and client-originated numeric cannot affect state. Check the complete **outbound** frame length after adding server/client prefixes. See RFC 2812 §§2.2–2.4.[1] |
