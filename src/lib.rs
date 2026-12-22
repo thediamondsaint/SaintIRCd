@@ -3,7 +3,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::{
     Arc, Mutex, MutexGuard,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicU64, AtomicUsize, Ordering},
     mpsc::{SyncSender, sync_channel},
 };
 use std::thread;
@@ -21,6 +21,9 @@ const VERSION: &str = concat!("SaintIRCd-", env!("CARGO_PKG_VERSION"));
 const QUEUE_DEPTH: usize = 64;
 /// Default socket write timeout applied to every served connection.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
+/// Per-session ceiling on unacknowledged outbound bytes. The queue length bound
+/// is a batch count, so this is what actually limits memory per slow reader.
+const MAX_QUEUED_BYTES: usize = 1 << 20;
 /// A session may send this many commands back to back before refill matters.
 const FLOOD_BURST: f64 = 60.0;
 /// Sustained inbound command rate allowed per session, in commands per second.
@@ -33,6 +36,8 @@ struct Output {
     socket: Arc<TcpStream>,
     queue: SyncSender<Vec<u8>>,
     overflow: Arc<AtomicU64>,
+    queued_bytes: Arc<AtomicUsize>,
+    max_queued_bytes: usize,
 }
 
 impl Output {
@@ -42,17 +47,30 @@ impl Output {
     }
 
     fn offer_batch(&self, frames: Vec<u8>) {
-        if self.queue.try_send(frames).is_err() {
-            // A peer that cannot keep up is dropped rather than allowed to
-            // stall others. Count it so the cause is visible in the log.
-            let count = self.overflow.fetch_add(1, Ordering::Relaxed) + 1;
-            let peer = self
-                .socket
-                .peer_addr()
-                .map_or_else(|_| "unknown".to_owned(), |address| address.to_string());
-            eprintln!("Closing {peer}: outbound queue exceeded (total {count})");
-            let _ = self.socket.shutdown(Shutdown::Both);
+        let size = frames.len();
+        // The queue bounds how many batches are pending; this bounds how many
+        // bytes are, so one slow reader cannot pin memory indefinitely.
+        let queued = self.queued_bytes.fetch_add(size, Ordering::Relaxed) + size;
+        if queued > self.max_queued_bytes {
+            self.queued_bytes.fetch_sub(size, Ordering::Relaxed);
+            self.drop_client("queued bytes exceeded the outbound budget");
+            return;
         }
+        if self.queue.try_send(frames).is_err() {
+            self.queued_bytes.fetch_sub(size, Ordering::Relaxed);
+            self.drop_client("outbound queue exceeded");
+        }
+    }
+
+    /// Close a client that cannot keep up, counting and logging the reason.
+    fn drop_client(&self, reason: &str) {
+        let count = self.overflow.fetch_add(1, Ordering::Relaxed) + 1;
+        let peer = self
+            .socket
+            .peer_addr()
+            .map_or_else(|_| "unknown".to_owned(), |address| address.to_string());
+        eprintln!("Closing {peer}: {reason} (total {count})");
+        let _ = self.socket.shutdown(Shutdown::Both);
     }
 }
 
@@ -287,6 +305,7 @@ struct State {
     flood_disconnects: Arc<AtomicU64>,
     flood_capacity: f64,
     flood_refill_per_second: f64,
+    max_queued_bytes: usize,
     registration_timeout: Duration,
     idle_timeout: Duration,
     pong_timeout: Duration,
@@ -322,6 +341,7 @@ impl Default for State {
             poison_recoveries: AtomicU64::new(0),
             queue_overflows: Arc::new(AtomicU64::new(0)),
             flood_disconnects: Arc::new(AtomicU64::new(0)),
+            max_queued_bytes: MAX_QUEUED_BYTES,
             flood_capacity: FLOOD_BURST,
             flood_refill_per_second: FLOOD_REFILL_PER_SECOND,
             registration_timeout: Duration::from_secs(60),
@@ -362,14 +382,37 @@ impl Server {
         }))
     }
 
+    /// Override the per-session ceiling on unacknowledged outbound bytes.
+    pub fn with_outbound_byte_budget(bytes: usize) -> Self {
+        Self(Arc::new(State {
+            max_queued_bytes: bytes,
+            ..State::default()
+        }))
+    }
+
     /// Number of sessions disconnected for exceeding the inbound rate limit.
     pub fn flood_disconnects(&self) -> u64 {
         self.0.flood_disconnects.load(Ordering::Relaxed)
     }
 
-    #[cfg(test)]
-    fn poison_recoveries(&self) -> u64 {
+    /// Sessions closed because their outbound queue or byte budget was exceeded.
+    pub fn queue_overflows(&self) -> u64 {
+        self.0.queue_overflows.load(Ordering::Relaxed)
+    }
+
+    /// Times the shared-state lock was recovered after a panic.
+    pub fn poison_recoveries(&self) -> u64 {
         self.0.poison_recoveries.load(Ordering::Relaxed)
+    }
+
+    /// One-line counter summary for operator logs.
+    pub fn counters(&self) -> String {
+        format!(
+            "flood_disconnects={} queue_overflows={} poison_recoveries={}",
+            self.flood_disconnects(),
+            self.queue_overflows(),
+            self.poison_recoveries()
+        )
     }
 
     #[cfg(test)]
@@ -393,11 +436,18 @@ impl Server {
         stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
         let socket = Arc::new(stream.try_clone()?);
         let (queue, receiver) = sync_channel::<Vec<u8>>(self.0.queue_depth);
+        // The byte budget is per session, not per server: one slow reader must
+        // not consume another session's allowance.
+        let queued_bytes = Arc::new(AtomicUsize::new(0));
         thread::scope(|scope| {
             let writer_socket = Arc::clone(&socket);
+            let writer_bytes = Arc::clone(&queued_bytes);
             let writer = thread::Builder::new().spawn_scoped(scope, move || {
                 let mut writer = &*writer_socket;
                 for frame in receiver {
+                    // The bytes are accounted when queued and released once they
+                    // have actually reached the socket.
+                    writer_bytes.fetch_sub(frame.len(), Ordering::Relaxed);
                     if let Err(error) = writer.write_all(&frame) {
                         let _ = writer_socket.shutdown(Shutdown::Both);
                         return Err(error);
@@ -412,6 +462,8 @@ impl Server {
                     socket,
                     queue,
                     overflow: Arc::clone(&self.0.queue_overflows),
+                    queued_bytes: Arc::clone(&queued_bytes),
+                    max_queued_bytes: self.0.max_queued_bytes,
                 },
             );
             // A panicked writer thread is reported as a session error rather
@@ -1048,6 +1100,33 @@ mod lifecycle_tests {
         );
     }
 
+    /// A frame larger than the session's byte budget closes that client even
+    /// when the queue itself would have accepted it.
+    #[test]
+    fn an_oversized_backlog_closes_the_client() {
+        let (mut client, server_side) = pair();
+        let overflow = Arc::new(AtomicU64::new(0));
+        let (queue, _idle_receiver) = sync_channel::<Vec<u8>>(8);
+        let output = Output {
+            socket: Arc::new(server_side),
+            queue,
+            overflow: Arc::clone(&overflow),
+            queued_bytes: Arc::new(AtomicUsize::new(0)),
+            max_queued_bytes: 16,
+        };
+
+        output.offer_batch(vec![b'x'; 32]);
+
+        assert_eq!(overflow.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            output.queued_bytes.load(Ordering::Relaxed),
+            0,
+            "a refused batch must not stay accounted"
+        );
+        let mut buffer = [0u8; 1];
+        assert_eq!(client.read(&mut buffer).unwrap(), 0);
+    }
+
     /// A full outbound queue must close that one client and count the event.
     #[test]
     fn a_full_outbound_queue_closes_the_client() {
@@ -1058,6 +1137,8 @@ mod lifecycle_tests {
             socket: Arc::new(_server_side),
             queue,
             overflow: Arc::clone(&overflow),
+            queued_bytes: Arc::new(AtomicUsize::new(0)),
+            max_queued_bytes: MAX_QUEUED_BYTES,
         };
 
         output.offer_batch(b"PING :test\r\n".to_vec());

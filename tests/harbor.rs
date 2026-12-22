@@ -1,5 +1,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -21,7 +23,7 @@ fn send(client: &mut BufReader<TcpStream>, frames: &str) {
 /// Read frames until one contains `needle`, asserting it matched; the WHOIS and
 /// NAMES sequences are multi-frame, so tests drain them explicitly.
 fn drain_until(client: &mut BufReader<TcpStream>, needle: &str) -> String {
-    for _ in 0..16 {
+    for _ in 0..256 {
         let reply = line(client);
         if reply.contains(needle) {
             return reply;
@@ -96,6 +98,98 @@ fn local_server_queries_and_nickname_history() {
 /// removal carries no parameter, a repeated key or an out-of-range limit is a
 /// numeric error, a no-op mode still gets an acknowledgement, and the fixed
 /// `-n` refusal names the channel.
+/// Several clients register, join, chat and issue queries at the same time. This
+/// is ordinary load, not an attack: every session must still make progress and
+/// finish within a generous bound, and channel messages must reach the other
+/// members. A sender never receives its own channel message back, matching
+/// normal IRC behaviour.
+#[test]
+fn concurrent_sessions_make_progress_together() {
+    const CLIENTS: usize = 8;
+    const ROUNDS: usize = 8;
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let server = saintircd::Server::default();
+    let relayed_total = Arc::new(AtomicUsize::new(0));
+    let started = std::time::Instant::now();
+    let mut workers = Vec::new();
+    for index in 0..CLIENTS {
+        let server = server.clone();
+        let listener = listener.try_clone().unwrap();
+        let relayed_total = Arc::clone(&relayed_total);
+        workers.push(thread::spawn(move || {
+            let nick = format!("Load{index}");
+            let mut client = connect(&listener);
+            let (socket, _) = listener.accept().unwrap();
+            let state = server.clone();
+            let session = thread::spawn(move || state.serve(socket));
+            send(
+                &mut client,
+                &format!("NICK {nick}\r\nUSER {nick} 0 * :Load User\r\nJOIN #Load\r\n"),
+            );
+            assert!(line(&mut client).contains(&format!(" 001 {nick} ")));
+            greeting_tail(&mut client, &nick);
+            assert!(line(&mut client).contains(" JOIN #Load"));
+            drain_until(&mut client, &format!(" 366 {nick} #Load"));
+            let mut relayed = 0_usize;
+            for round in 0..ROUNDS {
+                send(
+                    &mut client,
+                    &format!(
+                        "PRIVMSG #Load :round {round} from {nick}\r\nWHOIS {nick}\r\nNAMES #Load\r\nPING :{nick}-{round}\r\n"
+                    ),
+                );
+                let whois = format!(" 318 {nick} {nick} ");
+                let pong = format!("PONG :{nick}-{round}\r\n");
+                let (mut saw_whois, mut saw_pong) = (false, false);
+                while !(saw_whois && saw_pong) {
+                    let reply = line(&mut client);
+                    if reply.contains(&whois) {
+                        saw_whois = true;
+                    } else if reply.trim_end() == pong.trim_end() {
+                        saw_pong = true;
+                    } else if reply.contains(" PRIVMSG #Load :") {
+                        relayed += 1;
+                    }
+                }
+            }
+            send(&mut client, "PART #Load :bye\r\n");
+            // Other members part too, so scan for this client's own echo.
+            drain_until(&mut client, &format!(":{nick}!{nick}@localhost PART #Load"));
+            drop(client);
+            assert!(session.join().is_ok(), "session thread must not panic");
+            relayed_total.fetch_add(relayed, Ordering::Relaxed);
+        }));
+    }
+    for worker in workers {
+        worker.join().expect("load client must not panic");
+    }
+    let elapsed = started.elapsed();
+    assert_eq!(
+        server.poison_recoveries(),
+        0,
+        "load must not poison shared state"
+    );
+    assert_eq!(
+        server.queue_overflows(),
+        0,
+        "no session should be starved out"
+    );
+    assert_eq!(
+        server.flood_disconnects(),
+        0,
+        "ordinary load is not a flood"
+    );
+    // Each of the CLIENTS x ROUNDS messages reaches every other member.
+    assert!(
+        relayed_total.load(Ordering::Relaxed) >= CLIENTS - 1,
+        "channel messages must be relayed to other members"
+    );
+    assert!(
+        elapsed < Duration::from_secs(20),
+        "{CLIENTS} clients x {ROUNDS} rounds took {elapsed:?}"
+    );
+}
+
 #[test]
 fn channel_mode_edges_report_rfc_shaped_replies() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();

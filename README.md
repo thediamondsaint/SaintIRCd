@@ -20,6 +20,8 @@ The server supports legacy and IRCv3 CAP registration, including opt-in `multi-p
 
 **Listening options:** `saintircd [--bind ADDR] [--port PORT] [--max-clients N] [--allow-public]`. The default stays `127.0.0.1:6667`. A non-loopback bind is refused unless `--allow-public` is also passed, because this build has no TLS and traffic would be in the clear.
 
+**Outbound limits:** a session that stops reading is closed once its outbound queue (64 batches) or its unacknowledged byte budget (1 MiB) is exceeded, with the reason logged and counted. The daemon also logs a counters line every 60 seconds while running.
+
 **Rate limits:** each session may burst 60 inbound commands and then sustains 20 per second; a client past that is sent `ERROR :Excess flood` and disconnected, with the count reported. The idle timer still ends a session that stalls while holding a slot.
 
 **Operational behaviour:** the accept loop survives transient failures (a signal, a per-connection abort, or running out of descriptors) by logging and retrying with bounded backoff instead of exiting, and a failed session thread drops only that client. A panic inside one session no longer ends the process: the shared-state lock is recovered, counted, and logged, with a warning that room state may be inconsistent. A client whose outbound queue overflows is closed and counted rather than left to stall others.

@@ -132,6 +132,24 @@ fn run(config: Config) -> io::Result<()> {
     }
     let active = Arc::new(AtomicUsize::new(0));
     let server = saintircd::Server::default();
+    // A dependency-free heartbeat, so an operator can see what the daemon is
+    // doing without attaching a debugger.
+    {
+        let active = Arc::clone(&active);
+        let server = server.clone();
+        thread::Builder::new()
+            .name("diagnostics".to_owned())
+            .spawn(move || {
+                loop {
+                    thread::sleep(Duration::from_secs(60));
+                    eprintln!(
+                        "clients={} {}",
+                        active.load(Ordering::Relaxed),
+                        server.counters()
+                    );
+                }
+            })?;
+    }
     let mut backoff: u32 = 0;
     loop {
         let stream = match listener.accept() {
