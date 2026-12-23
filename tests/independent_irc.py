@@ -31,6 +31,25 @@ def main():
                     return event
         raise AssertionError((event_type, [(e.type, e.target, e.arguments) for _, e in events]))
 
+    def collect_motd(connection):
+        """Drain the message of the day, so the banner is asserted, not assumed."""
+        lines = []
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            reactor.process_once(.03)
+            for item in tuple(events):
+                owner, event = item
+                if owner is not connection:
+                    continue
+                if event.type == "motd":
+                    events.remove(item)
+                    lines.append(event.arguments[0])
+                elif event.type in ("endofmotd", "nomotd"):
+                    events.remove(item)
+                    print(connection.get_nickname(), event.type, len(lines), "motd lines")
+                    return lines
+        raise AssertionError("the server never finished its message of the day")
+
     with subprocess.Popen([str(exe)], stderr=subprocess.PIPE) as server:
         try:
             deadline = time.monotonic() + 5
@@ -48,8 +67,12 @@ def main():
                     for nick in ("InspectA", "InspectB"))
             for client in (a, b):
                 receive(client, "welcome")
-                receive(client, "featurelist", lambda e: "CHANTYPES=#" in e.arguments)
-                receive(client, "nomotd")
+                receive(client, "featurelist", lambda e: "CHANTYPES=# " in e.arguments or "CHANTYPES=#" in e.arguments)
+                motd = collect_motd(client)
+                assert any(".-~~~~~~~~~-." in line for line in motd), (
+                    "the mascot did not survive the wire: " + repr(motd[:4])
+                )
+                assert any("\u2588" in line for line in motd), "the wordmark did not survive the wire"
                 client.join("#interop")
                 receive(client, "join", lambda e: e.source.nick == client.get_nickname())
                 receive(client, "endofnames")

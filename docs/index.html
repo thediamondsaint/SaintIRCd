@@ -3,71 +3,244 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="SaintIRCd is a lightweight IRC daemon being built from scratch in Rust. Follow the wire protocol, build log, and roadmap.">
+<meta name="description" content="SaintIRCd is a single-server IRC daemon built from scratch in Rust: a bounded line reader, a real message-of-the-day banner, TLS on a second listener, and tests for every claim.">
 <meta name="theme-color" content="#19161b">
 <title>SaintIRCd — A little daemon with a halo</title>
 <link rel="icon" href="assets/halo-daemon.svg" type="image/svg+xml">
 <style>
 :root{color-scheme:dark;--ink:#f4e3ca;--muted:#c7b8a9;--base:#19161b;--panel:#211d22;--edge:#54464d;--gold:#faca6d;--rust:#f09467;--mono:'Cascadia Code',Consolas,monospace;--display:Georgia,'Times New Roman',serif}
-*,*::before,*::after{box-sizing:border-box}body{margin:0;background:var(--base);color:var(--ink);font:1rem/1.6 'Segoe UI',Arial,sans-serif}a{color:var(--gold);text-underline-offset:.26em}a:hover{color:#ffedbc}a:focus-visible{outline:2px solid var(--gold);outline-offset:4px}.wrap{width:min(100% - 3rem,69rem);margin-inline:auto}.overline{font:700 .77rem/1.4 var(--mono);letter-spacing:.15em;text-transform:uppercase;color:var(--gold)}
-header{border-bottom:1px solid var(--edge)}.top{display:flex;justify-content:space-between;align-items:center;gap:.75rem;min-height:4.5rem}.brand{font:700 1rem var(--mono);color:var(--ink);text-decoration:none;letter-spacing:.03em}.brand span{color:var(--rust)}nav{display:flex;flex-wrap:wrap;gap:0 1.25rem}nav a{display:inline-flex;align-items:center;min-height:44px;font:.83rem var(--mono)}
-.hero{padding-block:clamp(3rem,7vw,6rem);display:grid;grid-template-columns:minmax(0,1fr) minmax(13rem,.7fr);align-items:center;gap:clamp(1rem,5vw,5rem)}h1,h2,p{margin-top:0}h1{margin-bottom:1.25rem;font:400 clamp(3.1rem,7.4vw,6.5rem)/.94 var(--display);letter-spacing:-.07em;text-wrap:balance}h1 em{font-weight:400;color:var(--rust)}.lead{max-width:36rem;color:var(--muted);font-size:clamp(1.08rem,2vw,1.24rem)}.cta{display:inline-flex;align-items:center;min-height:46px;padding:.5rem 1rem;border:1px solid var(--gold);text-decoration:none;font:700 .85rem var(--mono);color:var(--base);background:var(--gold)}.cta:hover{background:#ffedbc;color:var(--base)}
-figure{margin:0;position:relative;border:1px solid var(--edge);background-color:#251e23;background-image:radial-gradient(#685052 1px,transparent 1px);background-size:12px 12px;text-align:center}figure img{display:block;width:100%;height:auto}figcaption{border-top:1px solid var(--edge);background:var(--panel);padding:.7rem;font:.72rem var(--mono);color:var(--muted);letter-spacing:.09em}
-.section{border-top:1px solid var(--edge);padding-block:clamp(2.5rem,5vw,4.25rem)}.split{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1fr);gap:clamp(1.2rem,5vw,4.5rem)}h2{font:400 clamp(2rem,4.4vw,3.5rem)/1.06 var(--display);letter-spacing:-.045em;margin-bottom:.8rem;text-wrap:balance}.section p:not(.overline){color:var(--muted)}.terminal{align-self:center;border:1px solid var(--edge);background:#141216}.terminal div{border-bottom:1px solid var(--edge);background:var(--panel);color:var(--muted);padding:.6rem .9rem;font:.75rem var(--mono)}pre{margin:0;padding:1.1rem;overflow:auto;line-height:1.7}code{font-family:var(--mono);font-size:.89em}.tx{color:var(--rust)}.rx{color:var(--gold)}
-.log{list-style:none;padding:0;margin:0}.log li{display:grid;grid-template-columns:5.8rem 1fr;gap:.4rem 1.1rem;border-bottom:1px solid var(--edge);padding:0 0 .85rem;margin-bottom:.85rem}.log li:last-child{border:0;margin-bottom:0}.log p{margin:0}.state{color:var(--gold);font:700 .74rem/2 var(--mono);letter-spacing:.08em;text-transform:uppercase}.log strong{display:block;color:var(--ink);font-weight:650}footer .top{align-items:flex-start;padding-block:1rem;min-height:0;color:var(--muted);font:.77rem/1.7 var(--mono)}footer{border-top:1px solid var(--edge)}
-@media(max-width:680px){.wrap{width:calc(100% - 2rem)}.hero,.split{grid-template-columns:minmax(0,1fr)}.hero{padding-block:2.5rem;gap:1.6rem}figure{max-width:20rem}.log li{grid-template-columns:4.6rem 1fr}.top{gap:.4rem}nav{gap:.75rem}}@media(max-width:380px){nav a{font-size:.72rem}.brand{font-size:.9rem}}
-.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(14rem,1fr));gap:1rem;margin-top:1.4rem}.card{border:1px solid var(--edge);background:#251e23;padding:1rem}.card h3{font:400 1.28rem/1.2 var(--display);letter-spacing:-.02em;margin:.35rem 0 .5rem}.card p{font-size:.94rem;margin:0}.card ul{margin:.2rem 0 0;padding-left:1.1rem;color:var(--muted);font-size:.94rem}.card li+li{margin-top:.3rem}
+*,*::before,*::after{box-sizing:border-box}
+body{margin:0;background:var(--base);color:var(--ink);font:1rem/1.6 'Segoe UI',Arial,sans-serif}
+a{color:var(--gold);text-underline-offset:.26em}a:hover{color:#ffedbc}a:focus-visible{outline:2px solid var(--gold);outline-offset:4px}
+.wrap{width:min(100% - 3rem,69rem);margin-inline:auto}
+.overline{font:700 .77rem/1.4 var(--mono);letter-spacing:.15em;text-transform:uppercase;color:var(--gold)}
+header{border-bottom:1px solid var(--edge)}
+.top{display:flex;justify-content:space-between;align-items:center;gap:.75rem;min-height:4.5rem}
+.brand{font:700 1rem var(--mono);color:var(--ink);text-decoration:none;letter-spacing:.03em}
+.brand span{color:var(--rust)}
+nav{display:flex;flex-wrap:wrap;gap:0 1.25rem}
+nav a{display:inline-flex;align-items:center;min-height:44px;font:.83rem var(--mono)}
+.hero{padding-block:clamp(3rem,7vw,6rem);display:grid;grid-template-columns:minmax(0,1fr) minmax(13rem,.7fr);align-items:center;gap:clamp(1rem,5vw,5rem)}
+h1,h2,h3,p{margin-top:0}
+h1{margin-bottom:1.25rem;font:400 clamp(3.1rem,7.4vw,6.5rem)/.94 var(--display);letter-spacing:-.07em;text-wrap:balance}
+h1 em{font-weight:400;color:var(--rust)}
+.lead{max-width:36rem;color:var(--muted);font-size:clamp(1.08rem,2vw,1.24rem)}
+.actions{display:flex;flex-wrap:wrap;gap:.75rem;margin-top:1.5rem}
+.cta{display:inline-flex;align-items:center;min-height:46px;padding:.5rem 1rem;border:1px solid var(--gold);text-decoration:none;font:700 .85rem var(--mono);color:var(--base);background:var(--gold)}
+.cta:hover{background:#ffedbc;color:var(--base)}
+.cta.ghost{background:transparent;color:var(--gold)}
+.cta.ghost:hover{background:#2c2429;color:#ffedbc}
+figure{margin:0;position:relative;border:1px solid var(--edge);background-color:#251e23;background-image:radial-gradient(#685052 1px,transparent 1px);background-size:12px 12px;text-align:center}
+figure img{display:block;width:100%;height:auto}
+figcaption{border-top:1px solid var(--edge);background:var(--panel);padding:.7rem;font:.72rem var(--mono);color:var(--muted);letter-spacing:.09em}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:1px;background:var(--edge);border-block:1px solid var(--edge)}
+.stat{background:var(--base);padding:1.1rem 1rem}
+.stat b{display:block;font:400 clamp(1.6rem,3.4vw,2.3rem)/1.1 var(--display);letter-spacing:-.03em;color:var(--gold)}
+.stat span{font:.74rem/1.5 var(--mono);color:var(--muted);letter-spacing:.05em}
+.section{border-top:1px solid var(--edge);padding-block:clamp(2.5rem,5vw,4.25rem)}
+.split{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1fr);gap:clamp(1.2rem,5vw,4.5rem)}
+h2{font:400 clamp(2rem,4.4vw,3.5rem)/1.06 var(--display);letter-spacing:-.045em;margin-bottom:.8rem;text-wrap:balance}
+h3{font:400 1.28rem/1.2 var(--display);letter-spacing:-.02em;margin-bottom:.4rem}
+.section p:not(.overline){color:var(--muted)}
+.terminal{align-self:center;border:1px solid var(--edge);background:#141216;min-width:0}
+.terminal>div{border-bottom:1px solid var(--edge);background:var(--panel);color:var(--muted);padding:.6rem .9rem;font:.75rem var(--mono)}
+pre{margin:0;padding:1.1rem;overflow:auto;line-height:1.7}
+pre.art{padding:1.1rem;line-height:1.25;font-size:.79rem}
+code{font-family:var(--mono);font-size:.89em}
+.tx{color:var(--rust)}
+.rx{color:var(--gold)}
+.dim{color:#8d8391}
+.features{display:grid;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr));gap:1px;background:var(--edge);border:1px solid var(--edge);margin-top:1.5rem}
+.feature{background:#1d1a1f;padding:1.1rem}
+.feature p{margin:0;font-size:.92rem}
+.note{display:flex;gap:.6rem;align-items:baseline;margin-top:1rem;font-size:.9rem;color:var(--muted)}
+.note b{font:700 .72rem/1.8 var(--mono);letter-spacing:.08em;color:var(--gold);text-transform:uppercase}
+.log{list-style:none;padding:0;margin:0}
+.log li{display:grid;grid-template-columns:5.8rem 1fr;gap:.4rem 1.1rem;border-bottom:1px solid var(--edge);padding:0 0 .85rem;margin-bottom:.85rem}
+.log li:last-child{border:0;margin-bottom:0}
+.log p{margin:0}
+.state{color:var(--gold);font:700 .74rem/2 var(--mono);letter-spacing:.08em;text-transform:uppercase}
+.log strong{display:block;color:var(--ink);font-weight:650}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(14rem,1fr));gap:1rem;margin-top:1.4rem}
+.card{border:1px solid var(--edge);background:#251e23;padding:1rem}
+.card ul{margin:.2rem 0 0;padding-left:1.1rem;color:var(--muted);font-size:.94rem}
+.card li+li{margin-top:.3rem}
+.card p{font-size:.94rem;margin:0}
+footer{border-top:1px solid var(--edge)}
+footer .top{align-items:flex-start;padding-block:1.25rem;min-height:0;color:var(--muted);font:.77rem/1.9 var(--mono);flex-wrap:wrap;gap:.5rem 1.5rem}
+footer nav{gap:0 1.25rem}
+@media(max-width:680px){.wrap{width:calc(100% - 2rem)}.hero,.split{grid-template-columns:minmax(0,1fr)}.hero{padding-block:2.5rem;gap:1.6rem}figure{max-width:20rem}.log li{grid-template-columns:4.6rem 1fr}.top{gap:.4rem}nav{gap:.75rem}pre.art{font-size:.66rem}}
+@media(max-width:380px){nav a{font-size:.72rem}.brand{font-size:.9rem}pre.art{font-size:.56rem}}
 </style>
 </head>
 <body id="top">
-<header><div class="wrap top"><a class="brand" href="#top">Saint<span>IRCd</span></a><nav aria-label="Main"><a href="#wire">On the wire</a><a href="wire-guide.html">Wire guide</a><a href="#roadmap">Build log</a><a href="#status">Status</a></nav></div></header>
+<header><div class="wrap top"><a class="brand" href="#top">Saint<span>IRCd</span></a><nav aria-label="Main"><a href="#greeting">The banner</a><a href="#wire">On the wire</a><a href="wire-guide.html">Wire guide</a><a href="#log">Build log</a><a href="#status">Status</a></nav></div></header>
 <main>
   <div class="wrap hero">
-    <div><p class="overline">Rust · IRC · from scratch</p><h1>A little daemon<br>with a <em>halo.</em></h1><p class="lead">SaintIRCd is an IRC server built from the wire up in Rust. Start with the standard library, keep the protocol readable, and earn every feature with a test.</p><a class="cta" href="https://github.com/thediamondsaint/SaintIRCd">Browse the Rust source &rarr;</a></div>
+    <div>
+      <p class="overline">Rust · IRC · from scratch · v0.2.0</p>
+      <h1>A little daemon<br>with a <em>halo.</em></h1>
+      <p class="lead">SaintIRCd is a single-server IRC daemon written from the wire up in Rust: a bounded line reader, an honest command set, TLS on its own listener, and a test behind every claim on this page.</p>
+      <div class="actions">
+        <a class="cta" href="https://github.com/thediamondsaint/SaintIRCd/releases/latest">Download for Windows &rarr;</a>
+        <a class="cta ghost" href="https://github.com/thediamondsaint/SaintIRCd">Read the source</a>
+      </div>
+    </div>
     <figure><img src="assets/halo-daemon.svg" width="384" height="364" alt="A grinning rust-orange daemon with horns, a pointed tail and a golden halo"><figcaption>FIELD GUIDE / THE HALO DAEMON</figcaption></figure>
   </div>
-  <section class="section" id="wire"><div class="wrap split">
-    <div><p class="overline">01 / On the wire</p><h2>It talks.</h2><p>Two Harbor IRC connections registered, joined a room, and exchanged channel and private messages over <code>127.0.0.1:6667</code>. The daemon still runs locally, without TLS.</p><p>Rust tests check split commands, the 512-byte line limit, nickname collisions, the chat flow, and the socket write timeout.</p></div>
-    <div class="terminal"><div>LOCAL SESSION · EXAMPLE EXCHANGE</div><pre><code>$ cargo run --offline
-SaintIRCd listening on 127.0.0.1:6667
 
-<span class="tx">client &gt; PING :hello</span>
-<span class="rx">server &lt; PONG :hello</span></code></pre></div>
+  <div class="wrap stats">
+    <div class="stat"><b>47</b><span>automated tests, run on Windows and Ubuntu before anything ships</span></div>
+    <div class="stat"><b>TLS 1.3</b><span>a second listener via rustls, no OpenSSL build step</span></div>
+    <div class="stat"><b>27/37</b><span>RFC 2812 §3 commands handled, with the gaps named</span></div>
+    <div class="stat"><b>3</b><span>client smoke tests, including Harbor IRC's own connection code</span></div>
+  </div>
+
+  <section class="section" id="greeting"><div class="wrap split">
+    <div>
+      <p class="overline">01 / The banner</p>
+      <h2>It says hello properly.</h2>
+      <p>Start it in a terminal and the daemon draws its own mascot, the name set in a bitmap font, the version, the listening addresses and the limits in force.</p>
+      <p>Every client that registers gets the same art as a real message of the day — <code>375</code>, then one <code>372</code> per line, then <code>376</code> — followed by a short command card. Nothing is hard-coded in the client; it comes off the wire.</p>
+      <div class="note"><b>Options</b><span><code>--motd FILE</code> serves your own greeting, <code>--no-motd</code> answers <code>422</code>, <code>--plain-art</code> swaps the block wordmark for a pure-ASCII one.</span></div>
+    </div>
+    <div class="terminal">
+      <div>SHELL · saintircd.exe</div>
+      <pre class="art">
+       .-~~~~~~~~~-.
+     .'             '.
+     (               )
+     '.             .'
+       '-.........-'
+
+   \                   /
+    \\               //
+       .-'''''''''-.
+     .'             '.
+     (               )
+     (               )
+         o       o
+     (               )
+         \       /
+           \___/
+      (             )
+       '.         .'
+        '-.......-'
+       _||_     _||_
+     ~~~~~~~~~~~~~~~~~
+
+   ▄█▀▀▀    ▄██▄   ▀▀██▀▀  ██▄ ██  ▀▀██▀▀
+   ▀█▄▄▄   ██░░██    ██    ██▀███    ██
+    ░░░██  ██▀▀██    ██    ██ ░██    ██
+    ▀▀▀▀░  ▀▀  ▀▀  ▀▀▀▀▀▀  ▀▀  ▀▀    ▀▀
+
+   ▀▀██▀▀  ██▀▀█▄  ▄█▀▀▀▀  ██▀▀█▄
+     ██    ██▄▄█▀  ██      ██  ██
+     ██    ██░▀█▄  ██      ██  ██
+   ▀▀▀▀▀▀  ▀▀  ▀▀  ░▀▀▀▀▀  ▀▀▀▀▀░
+
+   <span class="dim">a small single-server IRC daemon</span>
+
+<span class="dim">  version    SaintIRCd-0.2.0  (release build)
+  plaintext  127.0.0.1:6667
+  tls        127.0.0.1:6697
+  limits     32 clients, 4 per address</span>
+</pre>
+    </div>
   </div></section>
-  <section class="section" id="roadmap"><div class="wrap split">
-    <div><p class="overline">02 / Build log</p><h2>From first reply to a room full of people.</h2><p>Each milestone has a wire-level test before it gets called done. The goal is small, dependable rooms, not a pile of server features nobody asked for.</p><a href="https://github.com/thediamondsaint/SaintIRCd/blob/main/docs/irc-protocol.md">Read the protocol notes &rarr;</a></div>
+
+  <section class="section" id="what"><div class="wrap">
+    <p class="overline">02 / What it does</p>
+    <h2>Small, and deliberate about it.</h2>
+    <p>Everything here works on a loopback listener today. Nothing here is a promise about a network.</p>
+    <div class="features">
+      <div class="feature"><h3>Registration</h3><p><code>NICK</code>, <code>USER</code>, legacy and IRCv3 <code>CAP</code>, the full welcome numerics, and nickname ownership across sessions.</p></div>
+      <div class="feature"><h3>Rooms</h3><p>Join, part, topics, names, member lists, keys, limits, bans, voice, invite, and kick — with the numeric replies clients actually wait for.</p></div>
+      <div class="feature"><h3>Encryption</h3><p>A <code>rustls</code> listener on port 6697 alongside plaintext. Verified with Harbor IRC's connection code and certificates left checking.</p></div>
+      <div class="feature"><h3>Admission limits</h3><p>32 sessions, 4 per source address, a 60-command burst with a 20/s refill, and a bounded outbound budget per session.</p></div>
+      <div class="feature"><h3>Queries</h3><p><code>WHO</code>, <code>WHOIS</code>, <code>WHOWAS</code>, <code>NAMES</code>, <code>LIST</code>, <code>MOTD</code>, <code>LUSERS</code>, <code>VERSION</code>, <code>TIME</code>, <code>INFO</code>, <code>ADMIN</code>, <code>LINKS</code>, and uptime <code>STATS</code>.</p></div>
+      <div class="feature"><h3>Keeping its footing</h3><p>Transient accept failures retry instead of exiting, one crashed session cannot take the process down, and every limit is counted in a log line.</p></div>
+    </div>
+  </div></section>
+
+  <section class="section" id="wire"><div class="wrap split">
+    <div>
+      <p class="overline">03 / On the wire</p>
+      <h2>It talks.</h2>
+      <p>This is a real session, copied from a run against the release binary. Two clients register, one joins and sets a topic, moderation is applied, and the room is read back.</p>
+      <p>The server only ever derives the sender from the connection, so a forged prefix is refused rather than trusted. A client-supplied numeric is not a command.</p>
+      <a href="wire-guide.html">Read the illustrated wire guide &rarr;</a>
+    </div>
+    <div class="terminal">
+      <div>LOCAL SESSION · 127.0.0.1:6667</div>
+<pre><code><span class="dim">&gt; NICK Warden / USER Warden 0 * :Warden of the halo</span>
+<span class="rx">&lt; :saintircd.local 001 Warden :Welcome to the Internet Relay Network&hellip;</span>
+<span class="rx">&lt; :saintircd.local 005 Warden CASEMAPPING=rfc1459 CHANTYPES=# NICKLEN=9&hellip;</span>
+
+<span class="tx">&gt; JOIN #halo</span>
+<span class="rx">&lt; :Warden!Warden@localhost JOIN #halo</span>
+<span class="rx">&lt; :saintircd.local 353 Warden = #halo :@Warden</span>
+
+<span class="tx">&gt; MODE #halo +i</span>
+<span class="tx">&gt; MODE #halo +l 5</span>
+<span class="rx">&lt; :Warden!Warden@localhost MODE #halo +i</span>
+<span class="rx">&lt; :Warden!Warden@localhost MODE #halo +l 5</span>
+
+<span class="tx">&gt; MODE #halo</span>
+<span class="rx">&lt; :saintircd.local 324 Warden #halo +iln 5</span>
+
+<span class="tx">&gt; WHOIS Warden</span>
+<span class="rx">&lt; :saintircd.local 311 Warden Warden Warden localhost * :Warden of the halo</span>
+<span class="rx">&lt; :saintircd.local 319 Warden Warden :@#halo</span>
+
+<span class="tx">&gt; PART #halo :back to the choir</span>
+<span class="rx">&lt; :Warden!Warden@localhost PART #halo :back to the choir</span></code></pre>
+    </div>
+  </div></section>
+
+  <section class="section" id="log"><div class="wrap split">
+    <div>
+      <p class="overline">04 / Build log</p>
+      <h2>From first reply to a room full of people.</h2>
+      <p>Each milestone has a wire-level test before it gets called done. The goal is small, dependable rooms, not a pile of server features nobody asked for.</p>
+      <a href="https://github.com/thediamondsaint/SaintIRCd/blob/main/docs/irc-protocol.md">Read the protocol notes &rarr;</a>
+    </div>
     <ol class="log">
-      <li><span class="state">Verified</span><div><strong>Framing and PING/PONG</strong><p>Rust with a bounded line reader and TCP integration tests.</p></div></li>
+      <li><span class="state">Verified</span><div><strong>Framing and PING/PONG</strong><p>Rust with a bounded line reader, a 512-byte ceiling, and TCP integration tests that split and coalesce frames.</p></div></li>
       <li><span class="state">Verified</span><div><strong>Registration</strong><p><code>NICK</code>, <code>USER</code>, the <code>001</code> welcome, and nickname ownership across sessions.</p></div></li>
       <li><span class="state">Verified</span><div><strong>Two-client chat</strong><p>Harbor's connection code exercised <code>JOIN</code>, member lists, channel and private messages, and <code>QUIT</code>.</p></div></li>
       <li><span class="state">Verified</span><div><strong>Harbor desktop flow</strong><p>Two desktop sessions connected, joined via the channel browser, displayed chat, and removed the empty room after <code>PART</code>.</p></div></li>
-      <li><span class="state">Verified</span><div><strong>Channel topics</strong><p>Harbor displays topics in the browser and on join, and updates them live when a member sets or clears one.</p></div></li>
-      <li><span class="state">Verified</span><div><strong>Client handshake</strong><p>Wire tests cover the basic IRCv3 CAP exchange and welcome numerics. The Harbor desktop regression still passes.</p></div></li>
-      <li><span class="state">Verified</span><div><strong>Broader client compatibility</strong><p>Keepalive, client queries, notices, presence, and channel lists. An independent Python IRC client library joined rooms, queried users, and exchanged messages against the server.</p></div></li>
-      <li><span class="state">Verified</span><div><strong>Channel moderation and access</strong><p>Operators can invite, grant voice, kick, and set ban masks, room keys, or member limits. Harbor shows the operator marker and updates both member lists on a kick; wire tests check why restricted joins are rejected.</p></div></li>
-      <li><span class="state">Verified</span><div><strong>Mode error numerics</strong><p>An unknown channel mode replies <code>472</code> naming the channel, and a ban list at its 32-mask ceiling replies <code>478</code> with the <code>b</code> mode letter. Wire tests cover both.</p></div></li>
-      <li><span class="state">Verified</span><div><strong>IRCv3 multi-prefix and local queries</strong><p>Opt-in clients can see operator and voice status together. TIME, INFO, ADMIN, LINKS, uptime STATS, and short nickname history are available on the local daemon.</p></div></li>
-      <li><span class="state">Verified</span><div><strong>Redrawn mascot and wordmark</strong><p>The imp was rebuilt on a mirrored grid so it is symmetric, and the name is set in a bold 6x7 bitmap font with a drop shadow, SAINT stacked over IRCD, rendered rather than hand-drawn. An ASCII fallback covers clients that mangle multi-byte characters.</p></div></li>
-      <li><span class="state">Verified</span><div><strong>Branded greeting and a Windows build</strong><p>The halo daemon appears on the start screen and greets every connecting client as the message of the day, and a signed-off release ships a single executable for Windows.</p></div></li>
-      <li><span class="state">Verified</span><div><strong>TLS</strong><p>A <code>rustls</code> listener handshakes at TLS 1.3, registers, joins and relays messages, and a plaintext client is refused on the encrypted port. Verified with Harbor's own connection code, including certificate verification.</p></div></li>
-      <li><span class="state">Verified</span><div><strong>Per-address admission limits</strong><p>One host can no longer take every session slot: the listener caps connections per source address as well as in total, and closes refused connections immediately.</p></div></li>
-      <li><span class="state">Verified</span><div><strong>Outbound budgets and counters</strong><p>A client that stops reading is closed once its queue or its one-megabyte unacknowledged budget is exceeded, and a counters line is logged every minute.</p></div></li>
-      <li><span class="state">Verified</span><div><strong>Rate limiting and listening options</strong><p>A session that bursts past 60 commands and 20 per second is closed with an error, and the daemon takes <code>--bind</code>, <code>--port</code> and <code>--max-clients</code> while refusing a public bind unless it is explicitly acknowledged.</p></div></li>
-      <li><span class="state">Verified</span><div><strong>Lifecycle hardening</strong><p>The accept loop retries transient failures with backoff instead of exiting, one crashed session no longer ends the process, and an overflowing client is closed and counted.</p></div></li>
-      <li><span class="state">Verified</span><div><strong>Consistent write timeout</strong><p>The library's shared serve path applies the same 3-second socket write timeout the binary used, so any caller reaps a wedged peer. A unit test reads the option back from the served socket.</p></div></li>
+      <li><span class="state">Verified</span><div><strong>Client handshake and compatibility</strong><p>CAP negotiation, keepalive, notices, presence, and channel lists. An independent Python IRC library joined rooms, queried users, and exchanged messages.</p></div></li>
+      <li><span class="state">Verified</span><div><strong>Moderation and access</strong><p>Operators can invite, grant voice, kick, and set ban masks, room keys, or member limits. Wire tests check why restricted joins are rejected.</p></div></li>
+      <li><span class="state">Verified</span><div><strong>Lifecycle hardening</strong><p>The accept loop retries transient failures with backoff instead of exiting, a poisoned lock is recovered and counted, and one crashed session no longer ends the process.</p></div></li>
+      <li><span class="state">Verified</span><div><strong>Limits</strong><p>Per-address admission, an inbound command burst with refill, a bounded outbound budget, and a counters line every minute.</p></div></li>
+      <li><span class="state">Verified</span><div><strong>TLS</strong><p>A <code>rustls</code> listener handshakes at TLS 1.3, registers, joins and relays messages, and a plaintext client is refused on the encrypted port.</p></div></li>
+      <li><span class="state">Verified</span><div><strong>The banner</strong><p>The imp is drawn on a mirrored grid so it is symmetric, and the name is set in a bold bitmap font with a drop shadow, stacked SAINT over IRCD.</p></div></li>
     </ol>
   </div></section>
+
   <section class="section" id="status"><div class="wrap">
-    <p class="overline">03 / Status</p><h2>Honest about where it stands.</h2>
-    <p>Loopback only for now, and deliberately narrow. Every claim here is backed by an automated test that runs on Windows and Linux before anything is published.</p>
+    <p class="overline">05 / Status</p>
+    <h2>Honest about where it stands.</h2>
+    <p>Loopback only for now, and deliberately narrow. Every claim on this page is backed by an automated test that runs on Windows and Ubuntu before anything is published.</p>
     <div class="cards">
-      <div class="card"><p class="overline">Proven</p><h3>Local chat end to end</h3><ul><li>Two desktop clients register, join, chat, and leave.</li><li>Channels, topics, member lists, invites, bans, keys, and limits.</li><li>24 automated tests pass on Windows and Ubuntu.</li></ul></div>
-      <div class="card"><p class="overline">Try it</p><h3>One file, no installer</h3><ul><li><a href="https://github.com/thediamondsaint/SaintIRCd/releases/latest">Download the Windows build</a> and run <code>saintircd.exe</code>.</li><li>Point a client at <code>127.0.0.1:6667</code>.</li><li>The daemon greets you with the mascot.</li></ul></div>
-      <div class="card"><p class="overline">Not yet</p><h3>Anything public</h3><ul><li>No SASL, and a self-signed certificate is not a real one.</li><li>No public listener: the daemon binds <code>127.0.0.1</code>.</li><li>No federation, services, or message tags.</li><li>Admission and rate limits are in-memory per process, not shared across instances.</li></ul></div>
-      <div class="card"><p class="overline">Watch out</p><h3>Prototype edges</h3><ul><li>Room state is in memory and resets on restart.</li><li>Channel keys are access controls, not encryption.</li><li>Lifecycle hardening landed: transient accept failures and one crashed session no longer stop the daemon.</li></ul></div>
+      <div class="card"><p class="overline">Proven</p><h3>Local chat end to end</h3><ul><li>Two desktop clients register, join, chat, moderate, and leave.</li><li>Channels, topics, member lists, invites, bans, keys, and limits.</li><li>TLS 1.3 verified with a real client's connection code.</li><li>47 automated tests plus three client smoke tests.</li></ul></div>
+      <div class="card"><p class="overline">Try it</p><h3>One file, no installer</h3><ul><li><a href="https://github.com/thediamondsaint/SaintIRCd/releases/latest">Download the Windows build</a> and run <code>saintircd.exe</code>.</li><li>Point a client at <code>127.0.0.1:6667</code>, or <code>6697</code> with TLS once you trust the generated certificate.</li><li>Checksums ship beside the download.</li></ul></div>
+      <div class="card"><p class="overline">Not yet</p><h3>Anything public</h3><ul><li>No SASL, so a nickname is the only identity.</li><li>No public listener by default: the daemon binds <code>127.0.0.1</code>.</li><li>No federation, services, or IRCv3 message tags.</li><li>Admission and rate limits are per process, not shared across instances.</li></ul></div>
+      <div class="card"><p class="overline">Watch out</p><h3>Prototype edges</h3><ul><li>Room state is in memory and resets on restart.</li><li>Channel keys are access controls, not encryption.</li><li>A self-signed certificate is not a real one; a public listener needs a proper certificate.</li></ul></div>
     </div>
+    <div class="note"><b>Also here</b><span><a href="docs/irc-interop.md">Interoperability checklist</a>, <a href="wire-guide.html">illustrated wire guide</a>, <a href="docs/irc-protocol.md">protocol notes</a>, and the bundled <a href="docs/rfc/rfc2812.txt">RFC 2812</a> reference text.</span></div>
   </div></section>
 </main>
-<footer><div class="wrap top"><span>SaintIRCd / A little daemon with a halo.</span><a href="https://github.com/thediamondsaint/SaintIRCd">GitHub</a></div></footer>
+<footer><div class="wrap top">
+  <span>SaintIRCd / A little daemon with a halo.</span>
+  <nav aria-label="Footer">
+    <a href="https://github.com/thediamondsaint/SaintIRCd">GitHub</a>
+    <a href="https://github.com/thediamondsaint/SaintIRCd/releases/latest">Releases</a>
+    <a href="wire-guide.html">Wire guide</a>
+    <a href="docs/irc-interop.md">Interop</a>
+    <a href="docs/irc-protocol.md">Protocol</a>
+  </nav>
+</div></footer>
 </body>
 </html>

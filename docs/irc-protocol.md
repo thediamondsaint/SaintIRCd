@@ -44,3 +44,16 @@ For routing errors, keep the numeric distinctions explicit: `401 ERR_NOSUCHNICK`
 [1] https://www.rfc-editor.org/rfc/rfc2812.txt
 [2] https://www.rfc-editor.org/rfc/rfc1459.txt
 [3] https://www.rfc-editor.org/rfc/rfc2811.txt
+
+## Beyond the RFC
+
+Behaviour that RFC 2812 does not specify, and that a client will nonetheless see:
+
+| Area | SaintIRCd |
+| --- | --- |
+| Message of the day | The mascot, wordmark and a command card are served as `375` / `372` (one per line) / `376`. `--motd FILE` replaces it, `--no-motd` answers `422`. |
+| Flood control | A 60-command burst with a 20-per-second refill. Exceeding it closes the session with `ERROR :Excess flood` rather than a numeric, since there is no numeric for it. |
+| Admission | 32 sessions and 4 per source address by default, `--max-clients` and `--max-per-address` to change. A refused connection gets `ERROR :Too many connections` before registration. |
+| Backpressure | Each session has a bounded outbound budget (512 batches or 1 MiB). A session that will not drain is dropped rather than allowed to grow the process. |
+| Unknown input | An unrecognized channel mode letter answers `472`, and `+b` past the 32-mask ceiling answers `478`, both naming the channel. |
+| Sender identity | Always derived from the connection. A client-supplied prefix is refused, so a client cannot forge another's messages. |

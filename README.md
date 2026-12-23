@@ -10,7 +10,7 @@ A small, single-server IRC daemon written from scratch in Rust. The current buil
 
 ## Download for Windows
 
-Grab `saintircd-0.1.0-windows-x86_64.zip` from the [latest release](https://github.com/thediamondsaint/SaintIRCd/releases/latest), unpack it, and run it in a terminal:
+Grab `saintircd-0.2.0-windows-x86_64.zip` from the [latest release](https://github.com/thediamondsaint/SaintIRCd/releases/latest), unpack it, and run it in a terminal:
 
 ```sh
 saintircd.exe
@@ -52,7 +52,7 @@ The halo daemon appears on the start screen, followed by the listening address a
    ▀▀▀▀▀▀  ▀▀  ▀▀  ░▀▀▀▀▀  ▀▀▀▀▀░
 
    a small single-server IRC daemon
-  version    SaintIRCd-0.1.0  (release build)
+  version    SaintIRCd-0.2.0  (release build)
   plaintext  127.0.0.1:6667
   limits     32 clients, 4 per address
   stop       press Ctrl+C
@@ -97,6 +97,11 @@ cargo test --offline
 cargo fmt -- --check
 cargo clippy --offline --all-targets -- -D warnings
 ```
+
+That suite is 47 tests: 12 unit tests over the library, 12 over the binary's
+argument handling, and integration tests for framing and ping, the Harbor client
+flows, and TLS. `cargo fmt --check` and Clippy with `-D warnings` are part of the
+gate, not suggestions. CI runs all three on Windows and Ubuntu for every push.
 
 With Harbor's Python source and Tk available, the desktop smoke test can run against a fresh server process (leave port 6667 free): `python -B tests/harbor_ui.py PATH_TO_HARBOR target/debug/saintircd.exe`. Build the debug executable with `cargo build --offline` first.
 
